@@ -75,6 +75,8 @@ current kiln.json values.`,
 			keep("models", &cfg.Models, p.Config.Models)
 			keep("runner", &cfg.Runner, p.Config.Runner)
 			keep("seeds", &cfg.Seeds, p.Config.Seeds)
+			keep("connect", &cfg.Connect, p.Config.Connect)
+			cfg.TenantColumn = p.Config.TenantColumn // no init flag; keep kiln.json's
 			if layout == "flat" && !fl.Changed("models") {
 				cfg.Models = gen.FlatConfig().Models
 			}
@@ -96,6 +98,8 @@ current kiln.json values.`,
 	initCmd.Flags().StringVar(&cfg.Repositories, "repositories", def.Repositories, "where kiln scaffold writes repository implementations")
 	initCmd.Flags().StringVar(&cfg.Usecases, "usecases", def.Usecases, "where kiln scaffold writes usecases")
 	initCmd.Flags().StringVar(&layout, "layout", "clean", "clean (internal/domain, database/) | flat (models/, database/)")
+	initCmd.Flags().StringVar(&cfg.Connect, "connect", "", `function that opens your app's database, "import/path.Func" with
+Func of type func(context.Context) (*orm.DB, error); used instead of DATABASE_URL`)
 	initCmd.Flags().BoolVar(&force, "force", false, "overwrite existing files")
 
 	// new
@@ -169,7 +173,8 @@ current kiln.json values.`,
 		Use:   "migrate [up|down [n]|redo|status|sql]",
 		Short: "Run migrations (go run of the generated runner)",
 		Long: `Runs the project's migrate command (created by kiln init).
-The connection string is read from DATABASE_URL or --dsn.
+The database is opened by the "connect" function in kiln.json, or else
+from DATABASE_URL or --dsn.
 
   up         apply all pending migrations (default)
   down [n]   roll back the last n migrations (default 1)

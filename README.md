@@ -149,7 +149,7 @@ kiln.json                          # configuration (see below)
 database/migrations/migrations.go  # `var Set migrate.Set`: every migration registers here
 database/seeds/seeds.go            # `var Set seed.Set`: every seeder registers here
 cmd/migrate/main.go                # a small program that runs migrations and seeds; edit it freely
-.env                               # your DATABASE_URL; added to .gitignore, never committed
+.env                               # your DATABASE_URL (not written with --connect); git-ignored
 ```
 
 Models go in `internal/domain` (created by your first `kiln create`). See
@@ -166,12 +166,17 @@ Models go in `internal/domain` (created by your first `kiln create`). See
   "seeds": "database/seeds",
   "repositories": "internal/repository",
   "usecases": "internal/usecase",
-  "tenant_column": "tenant_id"
+  "tenant_column": "tenant_id",
+  "connect": "example.com/app/internal/database.Connect"
 }
 ```
 
 `tenant_column` is optional: set it when you use the [tenant plugin](#multi-tenancy-tenant)
 and `kiln lint` also checks that tenant tables are indexed.
+
+`connect` is optional: it names your app's function that opens the database, which
+kiln then uses instead of `DATABASE_URL` (see
+[Using your application's connection](#using-your-applications-connection-instead-of-database_url)).
 
 Prefer models at the top level without layers? `kiln init --layout flat` uses `models/`
 instead of `internal/domain`. Every path is a setting, so you can also pick your own.
@@ -245,6 +250,57 @@ DATABASE_URL=... ./bin/migrate up
 
 A real environment variable always wins over `.env`, so production servers that set
 `DATABASE_URL` are never affected by a `.env` file.
+
+#### Using your application's connection instead of `DATABASE_URL`
+
+If your app already opens the database in code (pool sizes, timeouts, TLS, credentials
+from its own config), point kiln at that function instead of keeping a second
+connection string. Set `"connect"` in `kiln.json` to `"import/path.Func"`, where `Func`
+has the signature `func(context.Context) (*orm.DB, error)`:
+
+```json
+{
+  "dialect": "mysql",
+  "connect": "example.com/app/internal/database.Connect"
+}
+```
+
+```go
+// internal/database/database.go
+func Connect(ctx context.Context) (*orm.DB, error) {
+	cfg := config.Load()
+	return NewDB(ctx, cfg.DB) // your pooled, configured *orm.DB
+}
+```
+
+`kiln init --connect example.com/app/internal/database.Connect` sets it up for a new
+project. For an existing one, add the setting and run `kiln init --force` to regenerate
+`cmd/migrate/main.go`, or change it by hand so it calls your function:
+
+```go
+db, err := database.Connect(ctx)
+if err != nil {
+	return err
+}
+defer db.Close()
+return migrate.Run(ctx, db, migrations.Set.List(), &seeds.Set, os.Args[1:])
+```
+
+With `"connect"` set:
+
+- The runner and every command that reads the live database (`kiln migrate`,
+  `kiln seed`, `kiln lint`, `kiln diff --db`, `kiln erd --db`, `kiln pull`) open it
+  with your function, and `DATABASE_URL` isn't needed. `.env` is still loaded, so your
+  config can read it.
+- `--dsn` is refused, because your function decides which database to open.
+- Your function may log to stdout; kiln reads its results through a separate file.
+- Migrations can run long DDL, such as an `ALTER TABLE` or `CREATE INDEX` on a big table.
+  If your function sets `orm.WithQueryTimeout`, give migrations a variant without it
+  (or call `orm.WithQueryTimeout(0)` last), or the statement is cancelled partway.
+
+`migrate.Run` is the command switch behind the runner (`up`, `down [n]`, `redo`,
+`status`, `sql`, `seed [name...]`). You can call it from your own binary, for example
+a `server migrate` subcommand.
 
 ### 4. Use the ORM in your application
 
@@ -468,8 +524,11 @@ Run commands from anywhere inside your module. Paths come from `kiln.json`.
 | `kiln new-seed <name>` | New seeder file |
 | `kiln seed [name...] [--dsn url]` | Run all seeders, or only the named ones |
 
-The database URL comes from `--dsn` when you pass it, otherwise from the `DATABASE_URL`
-environment variable, otherwise from `DATABASE_URL` in the project's `.env` file.
+When `kiln.json` sets `"connect"`, commands that use the database open it with that
+function, and `--dsn` is refused
+([details](#using-your-applications-connection-instead-of-database_url)). Otherwise the
+database URL comes from `--dsn` when you pass it, then from the `DATABASE_URL`
+environment variable, then from `DATABASE_URL` in the project's `.env` file.
 
 ### Field syntax
 
@@ -1798,8 +1857,8 @@ every write for minutes. `kiln lint` reads your migrations and points these out 
 they run, with a safer way to do each one.
 
 ```bash
-kiln lint                      # migrations not yet applied (DATABASE_URL set, e.g. in .env),
-                               # otherwise the newest migration
+kiln lint                      # migrations not yet applied (with "connect" in kiln.json or
+                               # DATABASE_URL set), otherwise the newest migration
 kiln lint --all --strict       # every migration; fail on warnings too (good for CI)
 ```
 
@@ -2005,7 +2064,8 @@ SQL-generation tests, and by the integration suite when `MSSQL_DSN` is set.
 |---|---|
 | Scan error into `time.Time` on MySQL | Add `parseTime=true` to the DSN |
 | Foreign keys not enforced on SQLite | Add `_pragma=foreign_keys(1)` to the DSN |
-| `DATABASE_URL is not set` | Add `DATABASE_URL=...` to `.env` in the project root, export it, or pass `--dsn` |
+| `DATABASE_URL is not set` | Add `DATABASE_URL=...` to `.env` in the project root, export it, or pass `--dsn`. Or set `"connect"` in `kiln.json` to use your app's own connection code ([details](#using-your-applications-connection-instead-of-database_url)) |
+| `--dsn can't be used with "connect"` | `kiln.json` names a connect function, which decides the database. Point your app config at the other database, or remove `"connect"` |
 | `go.mod not found` | Run kiln inside your module, after `go mod init` |
 | `go.mod is missing packages kiln needs` | Run the `go get` command it prints (the library and your driver) |
 | `applied but missing from code` | A migration file was deleted after being applied. Restore it, or delete its row from `schema_migrations`. |
