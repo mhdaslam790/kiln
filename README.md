@@ -149,7 +149,7 @@ kiln.json                          # configuration (see below)
 database/migrations/migrations.go  # `var Set migrate.Set`: every migration registers here
 database/seeds/seeds.go            # `var Set seed.Set`: every seeder registers here
 cmd/migrate/main.go                # a small program that runs migrations and seeds; edit it freely
-.env                               # your DATABASE_URL; added to .gitignore, never committed
+.env                               # your DATABASE_URL (not written with --connect); git-ignored
 ```
 
 Models go in `internal/domain` (created by your first `kiln create`). See
@@ -524,8 +524,11 @@ Run commands from anywhere inside your module. Paths come from `kiln.json`.
 | `kiln new-seed <name>` | New seeder file |
 | `kiln seed [name...] [--dsn url]` | Run all seeders, or only the named ones |
 
-The database URL comes from `--dsn` when you pass it, otherwise from the `DATABASE_URL`
-environment variable, otherwise from `DATABASE_URL` in the project's `.env` file.
+When `kiln.json` sets `"connect"`, commands that use the database open it with that
+function, and `--dsn` is refused
+([details](#using-your-applications-connection-instead-of-database_url)). Otherwise the
+database URL comes from `--dsn` when you pass it, then from the `DATABASE_URL`
+environment variable, then from `DATABASE_URL` in the project's `.env` file.
 
 ### Field syntax
 
@@ -1854,8 +1857,8 @@ every write for minutes. `kiln lint` reads your migrations and points these out 
 they run, with a safer way to do each one.
 
 ```bash
-kiln lint                      # migrations not yet applied (DATABASE_URL set, e.g. in .env),
-                               # otherwise the newest migration
+kiln lint                      # migrations not yet applied (with "connect" in kiln.json or
+                               # DATABASE_URL set), otherwise the newest migration
 kiln lint --all --strict       # every migration; fail on warnings too (good for CI)
 ```
 
@@ -2061,7 +2064,8 @@ SQL-generation tests, and by the integration suite when `MSSQL_DSN` is set.
 |---|---|
 | Scan error into `time.Time` on MySQL | Add `parseTime=true` to the DSN |
 | Foreign keys not enforced on SQLite | Add `_pragma=foreign_keys(1)` to the DSN |
-| `DATABASE_URL is not set` | Add `DATABASE_URL=...` to `.env` in the project root, export it, or pass `--dsn` |
+| `DATABASE_URL is not set` | Add `DATABASE_URL=...` to `.env` in the project root, export it, or pass `--dsn`. Or set `"connect"` in `kiln.json` to use your app's own connection code ([details](#using-your-applications-connection-instead-of-database_url)) |
+| `--dsn can't be used with "connect"` | `kiln.json` names a connect function, which decides the database. Point your app config at the other database, or remove `"connect"` |
 | `go.mod not found` | Run kiln inside your module, after `go mod init` |
 | `go.mod is missing packages kiln needs` | Run the `go get` command it prints (the library and your driver) |
 | `applied but missing from code` | A migration file was deleted after being applied. Restore it, or delete its row from `schema_migrations`. |
