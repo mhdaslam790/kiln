@@ -50,16 +50,25 @@ func (p *Project) Init(cfg Config, force bool) error {
 		return err
 	}
 	d := drivers[cfg.Dialect]
+	connPkg, connFn, hook, err := p.connectFunc()
+	if err != nil {
+		return err
+	}
 	runner := p.path(cfg.Runner, "main.go")
-	if err := p.writeGo(runner, runnerTmpl(p.Module, cfg, d), force); err != nil {
+	if err := p.writeGo(runner, runnerTmpl(p.Module, cfg, d, connPkg, connFn), force); err != nil {
 		return err
 	}
 	p.Out("created %s", p.rel(runner))
-	if err := p.ensureDotEnv(d.DSNExample); err != nil {
-		return err
+	if hook {
+		p.Out("\nnext steps:\n  go get %s@%s\n  kiln create User name:string email:string:unique\n  kiln migrate up   # opens the database with %s",
+			libPath, Version(), cfg.Connect)
+	} else {
+		if err := p.ensureDotEnv(d.DSNExample); err != nil {
+			return err
+		}
+		p.Out("\nnext steps:\n  go get %s@%s %s\n  edit DATABASE_URL in .env (or set \"connect\" in %s to use your app's connection code)\n  kiln create User name:string email:string:unique\n  kiln migrate up",
+			libPath, Version(), d.Import, ConfigFile)
 	}
-	p.Out("\nnext steps:\n  go get %s@%s %s\n  edit DATABASE_URL in .env\n  kiln create User name:string email:string:unique\n  kiln migrate up",
-		libPath, Version(), d.Import)
 	if cfg.Repositories != "" {
 		p.Out("  kiln scaffold User   # optional: repository interface, kiln implementation and usecase")
 	}
@@ -298,6 +307,11 @@ func (p *Project) Migrate(args []string, dsn string) error {
 	}
 	if err := p.checkImports(src); err != nil {
 		return err
+	}
+	if _, _, hook, err := p.connectFunc(); err != nil {
+		return err
+	} else if hook && dsn != "" {
+		return p.checkDSN(dsn, "migrate")
 	}
 	cmd := exec.Command("go", append([]string{"run", "./" + filepath.ToSlash(p.Config.Runner)}, args...)...)
 	cmd.Dir = p.Root

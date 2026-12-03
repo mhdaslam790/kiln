@@ -163,7 +163,7 @@ func main() {
 		info, err := orm.Describe(m)
 		if err != nil {
 			out["error"] = err.Error()
-			json.NewEncoder(os.Stdout).Encode(out)
+			json.NewEncoder(kilnOut()).Encode(out)
 			return
 		}
 		var fields []map[string]any
@@ -180,7 +180,7 @@ func main() {
 	}
 	out["models"] = list
 	out["imports"] = imports
-	json.NewEncoder(os.Stdout).Encode(out)
+	json.NewEncoder(kilnOut()).Encode(out)
 }
 
 // typeStr renders t as Go source in the models package, recording imports.

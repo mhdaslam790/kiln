@@ -30,6 +30,13 @@ type Config struct {
 	// TenantColumn enables the `kiln lint` check for tenant tables without
 	// an index on this column (set it when you use the tenant plugin).
 	TenantColumn string `json:"tenant_column,omitempty"`
+	// Connect names the function that opens the application's database,
+	// as "import/path.Func" with Func of type
+	// func(context.Context) (*orm.DB, error). When set, the migrate runner
+	// and the commands that read the live database (diff --db, lint, pull,
+	// erd --db) use it instead of DATABASE_URL, so the connection is
+	// configured in one place.
+	Connect string `json:"connect,omitempty"`
 }
 
 // DefaultConfig is used when no kiln.json exists.

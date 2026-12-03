@@ -42,12 +42,18 @@ func (p *Project) Lint(o LintOptions) error {
 	if err := p.ensureMigrationsPkg(); err != nil {
 		return err
 	}
+	conn, err := p.dbConn()
+	if err != nil {
+		return err
+	}
+	if conn.hook && o.DSN != "" {
+		return p.checkDSN(o.DSN, "lint")
+	}
 	dsn := o.DSN
 	if dsn == "" {
 		dsn = os.Getenv("DATABASE_URL")
 	}
-	useDB := dsn != "" && !o.All
-	d := drivers[p.Config.Dialect]
+	useDB := (conn.hook || dsn != "") && !o.All
 	tenantCol := o.TenantColumn
 	if tenantCol == "" {
 		tenantCol = p.Config.TenantColumn
@@ -58,12 +64,12 @@ func (p *Project) Lint(o LintOptions) error {
 	fmt.Fprintf(&src, "\t%q\n\t%q\n\t%q\n", libPath+"/migrate", libPath+"/orm", libPath+"/dialect")
 	fmt.Fprintf(&src, "\tmigs %q\n", p.importPath(p.Config.Migrations))
 	if useDB {
-		fmt.Fprintf(&src, "\t_ %q\n", d.Import)
+		fmt.Fprintf(&src, "\t%s\n", conn.importLine)
 	}
-	src.WriteString(")\n\nvar _ = orm.Open\nvar _ = context.Background\n\n")
+	src.WriteString(")\n\nvar _ = orm.Open\nvar _ = context.Background\nvar _ = dialect.SQLite\n\n")
 	src.WriteString(`func main() {
 	out := map[string]any{}
-	defer func() { json.NewEncoder(os.Stdout).Encode(out) }()
+	defer func() { json.NewEncoder(kilnOut()).Encode(out) }()
 	list := migs.Set.List()
 	var fs []migrate.Finding
 	var err error
@@ -71,7 +77,7 @@ func (p *Project) Lint(o LintOptions) error {
 	switch {
 	case useDB:
 		fmt.Fprintf(&src, `	ctx := context.Background()
-	db, cerr := orm.Connect(ctx, %q, os.Getenv("DATABASE_URL"), dialect.%s())
+	db, cerr := %s
 	if cerr != nil {
 		out["error"] = cerr.Error()
 		return
@@ -85,7 +91,7 @@ func (p *Project) Lint(o LintOptions) error {
 	}
 	out["checked"] = len(pending)
 	fs, err = m.LintPending(ctx)
-`, d.Name, d.Dialect)
+`, conn.call)
 	case o.All:
 		fmt.Fprintf(&src, "\tout[\"checked\"] = len(list)\n\tfs, err = migrate.Lint(dialect.Kind(%q), list, nil)\n", p.Config.Dialect)
 	default: // newest migration only
@@ -142,7 +148,7 @@ func (p *Project) Lint(o LintOptions) error {
 	errs, warns, infos := countFindings(out.Findings)
 	p.Out("checked %s: %d error(s), %d warning(s), %d info", scope, errs, warns, infos)
 	if !o.All && !useDB {
-		p.Out("(set DATABASE_URL in .env to check pending migrations, or use --all)")
+		p.Out("(set DATABASE_URL in .env, or \"connect\" in %s, to check pending migrations; or use --all)", ConfigFile)
 	}
 	if errs > 0 || (o.Strict && warns > 0) {
 		return errors.New("lint failed")

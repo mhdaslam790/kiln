@@ -26,20 +26,27 @@ func (p *Project) ERD(o ERDOptions) error {
 	src.WriteString("package main\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\n")
 	fmt.Fprintf(&src, "\t%q\n\t%q\n\t%q\n\t%q\n", libPath+"/migrate", libPath+"/orm", libPath+"/dialect", libPath+"/schema")
 	fmt.Fprintf(&src, "\tmigs %q\n", p.importPath(p.Config.Migrations))
-	d := drivers[p.Config.Dialect]
+	var conn dbConn
 	if o.DB {
-		fmt.Fprintf(&src, "\t_ %q\n", d.Import)
+		if err := p.checkDSN(o.DSN, "--db"); err != nil {
+			return err
+		}
+		var err error
+		if conn, err = p.dbConn(); err != nil {
+			return err
+		}
+		fmt.Fprintf(&src, "\t%s\n", conn.importLine)
 	}
 	src.WriteString(")\n\nvar _ = orm.Open\nvar _ = dialect.SQLite\nvar _ = context.Background\nvar _ = migs.Set\n\n")
 	fmt.Fprintf(&src, "func main() {\n\ttables := %#v\n\tvar st *schema.State\n\tvar err error\n", o.Tables)
 	if o.DB {
 		fmt.Fprintf(&src, `	ctx := context.Background()
 	var db *orm.DB
-	if db, err = orm.Connect(ctx, %q, os.Getenv("DATABASE_URL"), dialect.%s()); err == nil {
+	if db, err = %s; err == nil {
 		defer db.Close()
 		st, err = migrate.Inspect(ctx, db)
 	}
-`, d.Name, d.Dialect)
+`, conn.call)
 	} else {
 		src.WriteString("\tst, err = migrate.Replay(migs.Set.List())\n")
 	}
@@ -55,15 +62,12 @@ func (p *Project) ERD(o ERDOptions) error {
 		out["erd"] = migrate.ERD(st, tables...)
 		out["opaque"] = st.Opaque
 	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	json.NewEncoder(kilnOut()).Encode(out)
 }
 `)
 	var env []string
 	if o.DSN != "" {
 		env = append(env, "DATABASE_URL="+o.DSN)
-	}
-	if o.DB && o.DSN == "" && os.Getenv("DATABASE_URL") == "" {
-		return errors.New("--db needs DATABASE_URL (in .env or the environment) or --dsn")
 	}
 	var out struct {
 		ERD    string `json:"erd"`

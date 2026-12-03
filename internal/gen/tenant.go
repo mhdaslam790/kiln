@@ -97,7 +97,7 @@ func main() {
 		out["error"] = err.Error()
 	}
 	out["tables"] = tables
-	json.NewEncoder(os.Stdout).Encode(out)
+	json.NewEncoder(kilnOut()).Encode(out)
 }
 `, libPath+"/migrate", p.importPath(p.Config.Migrations), col)
 	var out struct {

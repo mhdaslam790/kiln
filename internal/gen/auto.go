@@ -100,9 +100,25 @@ func (p *Project) listModels() ([]modelInfo, error) {
 	return out, nil
 }
 
+// kilnOutFunc is appended to every program runProgram runs. Programs write
+// their JSON result with json.NewEncoder(kilnOut()), to a file named by
+// KILN_OUT rather than stdout, so whatever else they print (log lines from
+// the project's connect function, for one) can't corrupt the result.
+const kilnOutFunc = `
+// kilnOut is the file kiln reads this program's result from.
+func kilnOut() *os.File {
+	f, err := os.Create(os.Getenv("KILN_OUT"))
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
+`
+
 // runProgram writes a temporary main package inside the module, runs it
-// with go run and decodes its JSON output into v.
+// with go run and decodes its JSON result into v.
 func (p *Project) runProgram(src string, env []string, v any) error {
+	src += kilnOutFunc
 	if err := p.checkImports([]byte(src)); err != nil {
 		return err
 	}
@@ -114,16 +130,21 @@ func (p *Project) runProgram(src string, env []string, v any) error {
 	if err := p.writeGo(filepath.Join(dir, "main.go"), src, true); err != nil {
 		return err
 	}
+	outPath := filepath.Join(dir, "out.json")
 	cmd := exec.Command("go", "run", "./"+filepath.Base(dir))
 	cmd.Dir = p.Root
-	cmd.Env = append(os.Environ(), env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Env = append(append(os.Environ(), env...), "KILN_OUT="+outPath)
+	var output bytes.Buffer // stdout and stderr, shown only on failure
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w\n%s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("%w\n%s", err, strings.TrimSpace(output.String()))
 	}
-	if err := json.Unmarshal(stdout.Bytes(), v); err != nil {
-		return fmt.Errorf("unexpected output: %w\n%s", err, stdout.String())
+	b, err := os.ReadFile(outPath)
+	if err == nil {
+		err = json.Unmarshal(b, v)
+	}
+	if err != nil {
+		return fmt.Errorf("unexpected output: %w\n%s", err, strings.TrimSpace(output.String()))
 	}
 	return nil
 }
@@ -166,9 +187,15 @@ func (p *Project) Diff(o DiffOptions) error {
 	src.WriteString("package main\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"os\"\n\n")
 	fmt.Fprintf(&src, "\t%q\n\t%q\n\t%q\n\t%q\n", libPath+"/migrate", libPath+"/orm", libPath+"/dialect", libPath+"/schema")
 	fmt.Fprintf(&src, "\tmigs %q\n\t%s %q\n", p.importPath(p.Config.Migrations), modPkg, p.importPath(p.Config.Models))
-	d := drivers[p.Config.Dialect]
+	var conn dbConn
 	if o.DB {
-		fmt.Fprintf(&src, "\t_ %q\n", d.Import)
+		if err := p.checkDSN(o.DSN, "--db"); err != nil {
+			return err
+		}
+		if conn, err = p.dbConn(); err != nil {
+			return err
+		}
+		fmt.Fprintf(&src, "\t%s\n", conn.importLine)
 	}
 	src.WriteString(")\n\n")
 	src.WriteString("var _ = orm.Open\nvar _ = dialect.SQLite\nvar _ = context.Background\nvar _ = migs.Set\n\n")
@@ -179,7 +206,7 @@ func (p *Project) Diff(o DiffOptions) error {
 	src.WriteString("\t}\n\tvar res migrate.DiffResult\n\tvar err error\n\tvar before *schema.State\n")
 	if o.DB {
 		fmt.Fprintf(&src, `	ctx := context.Background()
-	db, err := orm.Connect(ctx, %q, os.Getenv("DATABASE_URL"), dialect.%s())
+	db, err := %s
 	if err == nil {
 		defer db.Close()
 		state, ierr := migrate.Inspect(ctx, db)
@@ -190,7 +217,7 @@ func (p *Project) Diff(o DiffOptions) error {
 			before = state
 		}
 	}
-`, d.Name, d.Dialect)
+`, conn.call)
 	} else {
 		src.WriteString("\tres, err = migrate.DiffMigrations(migs.Set.List(), models...)\n")
 	}
@@ -214,15 +241,12 @@ func (p *Project) Diff(o DiffOptions) error {
 		}
 		out["findings"] = fs
 	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	json.NewEncoder(kilnOut()).Encode(out)
 }
 `)
 	var env []string
 	if o.DSN != "" {
 		env = append(env, "DATABASE_URL="+o.DSN)
-	}
-	if o.DB && o.DSN == "" && os.Getenv("DATABASE_URL") == "" {
-		return errors.New("--db needs DATABASE_URL (in .env or the environment) or --dsn")
 	}
 	var out diffOutput
 	if err := p.runProgram(src.String(), env, &out); err != nil {
@@ -269,7 +293,13 @@ type PullOptions struct {
 // Pull generates model structs from the live database for tables that do
 // not have a model yet.
 func (p *Project) Pull(o PullOptions) error {
-	d := drivers[p.Config.Dialect]
+	if err := p.checkDSN(o.DSN, "pull"); err != nil {
+		return err
+	}
+	conn, err := p.dbConn()
+	if err != nil {
+		return err
+	}
 	src := fmt.Sprintf(`package main
 
 import (
@@ -277,7 +307,7 @@ import (
 	"encoding/json"
 	"os"
 
-	_ %q
+	%s
 
 	"%[2]s/dialect"
 	"%[2]s/migrate"
@@ -287,7 +317,7 @@ import (
 func main() {
 	ctx := context.Background()
 	out := map[string]any{}
-	db, err := orm.Connect(ctx, %q, os.Getenv("DATABASE_URL"), dialect.%s())
+	db, err := %[3]s
 	if err == nil {
 		defer db.Close()
 		var st any
@@ -297,14 +327,15 @@ func main() {
 	if err != nil {
 		out["error"] = err.Error()
 	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	json.NewEncoder(kilnOut()).Encode(out)
 }
-`, d.Import, libPath, d.Name, d.Dialect)
+var _ = os.Getenv
+var _ = dialect.SQLite
+var _ = orm.Open
+`, conn.importLine, libPath, conn.call)
 	var env []string
 	if o.DSN != "" {
 		env = append(env, "DATABASE_URL="+o.DSN)
-	} else if os.Getenv("DATABASE_URL") == "" {
-		return errors.New("pull needs DATABASE_URL (in .env or the environment) or --dsn")
 	}
 	var out struct {
 		State *schema.State `json:"state"`
