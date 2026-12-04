@@ -34,7 +34,7 @@ func TestKilnPG(t *testing.T) {
 		ctx := context.Background()
 		mig := migrate.Migration{Version: 20990111000001, Name: "kilnpg",
 			Up: func(s *schema.Schema) {
-				kilnpg.CreateEnum(s, "kiln mood", "happy", "sad", "it's ok")
+				kilnpg.CreateEnum(s, "kiln mood", []string{"happy", "sad", "it's ok"})
 				s.CreateTable("pg_posts", func(t *schema.Table) {
 					t.ID("id")
 					t.String("title", schema.Required())

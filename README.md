@@ -1341,7 +1341,7 @@ Enum types in migrations:
 
 ```go
 Up: func(s *schema.Schema) {
-	kilnpg.CreateEnum(s, "mood", "happy", "sad")
+	kilnpg.CreateEnum(s, "mood", []string{"happy", "sad"})
 	s.CreateTable("posts", func(t *schema.Table) {
 		t.ID("id")
 		t.Text("tags", schema.SQLType("TEXT[]"))
