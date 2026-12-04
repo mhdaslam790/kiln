@@ -6,9 +6,10 @@ import (
 	"github.com/mhdaslam790/kiln/schema"
 )
 
-// CreateEnum creates a PostgreSQL enum type in a migration:
+// CreateEnum creates a PostgreSQL enum type in a migration, with its values
+// in order:
 //
-//	kilnpg.CreateEnum(s, "mood", "happy", "sad")
+//	kilnpg.CreateEnum(s, "mood", []string{"happy", "sad"})
 //	s.CreateTable("people", func(t *schema.Table) {
 //		t.ID("id")
 //		t.String("mood", schema.Required(), kilnpg.EnumType("mood"))
@@ -16,7 +17,7 @@ import (
 //
 // In Go the column is a string type (type Mood string). Drop it in Down
 // with DropEnum, after the tables that use it.
-func CreateEnum(s *schema.Schema, name string, values ...string) {
+func CreateEnum(s *schema.Schema, name string, values []string) {
 	quoted := make([]string, len(values))
 	for i, v := range values {
 		quoted[i] = literal(v)
