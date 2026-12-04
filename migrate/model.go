@@ -145,7 +145,7 @@ func addGroup(groups map[string]*schema.CreateIndex, order *[]string, table, nam
 
 func parseSchemaTag(tag string) map[string]string {
 	out := map[string]string{}
-	for _, part := range strings.Split(tag, ",") {
+	for _, part := range splitTag(tag) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -154,6 +154,34 @@ func parseSchemaTag(tag string) map[string]string {
 		out[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
 	return out
+}
+
+// splitTag splits a schema tag at the commas between options, but not at
+// commas inside parentheses or quotes, so that a value such as
+// sqltype:DECIMAL(10,2) or sqltype:ENUM('a','b') stays whole.
+func splitTag(tag string) []string {
+	var parts []string
+	depth, start := 0, 0
+	var quote byte
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0 // a doubled quote ('') reopens at the next byte
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == ',' && depth == 0:
+			parts = append(parts, tag[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, tag[start:])
 }
 
 var (
