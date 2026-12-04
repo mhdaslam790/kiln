@@ -57,6 +57,9 @@ jobs:
       - name: PostgreSQL extras module
         working-directory: kilnpg
         run: go vet ./... && go test -race ./...
+      - name: MySQL extras module
+        working-directory: kilnmysql
+        run: go vet ./... && go test -race ./...
       - name: Circuit breaker module
         working-directory: kilnbreaker
         run: go vet ./... && go test -race ./...
@@ -99,6 +102,7 @@ jobs:
           (cd kilncrypt && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnmask && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnpg && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
+          (cd kilnmysql && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnbreaker && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnrw && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnshard && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)

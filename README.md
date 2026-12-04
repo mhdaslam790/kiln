@@ -462,6 +462,7 @@ return uc.Create(ctx, &domain.User{Name: "Admin", Email: "admin@example.com"})
 | `kilncrypt` | Column encryption with blind-index search and key rotation, its own module. |
 | `kilnmask` | Masks personal data in API responses and logs (`mask` tags), its own module. |
 | `kilnpg` | PostgreSQL arrays (`Array[T]` with `Has`, `Contains`, `Overlaps` filters) and enum types in migrations, its own module. |
+| `kilnmysql` | MySQL/MariaDB `ENUM` columns in migrations, its own module. |
 | `kilnbreaker` | Circuit breaker: fail fast while the database is down, its own module. |
 | `kilnrw` | Read-your-writes with read replicas, its own module. |
 | `kilnshard` | Split data across databases by key (tenant, customer), its own module. |
@@ -1361,6 +1362,33 @@ migration, because PostgreSQL only allows it once the transaction that added it 
 `Array` holds `string`, `bool`, integer and float elements (or named types of them). It can't
 hold NULL elements and returns an error when it reads one. Index array columns you filter on
 with GIN: `CREATE INDEX ON posts USING gin (tags)`.
+
+### MySQL and MariaDB enums (`kilnmysql`)
+
+A separate, dependency-free module (`go get github.com/mhdaslam790/kiln/kilnmysql`). A MySQL
+`ENUM` is not a named type as in PostgreSQL: the values belong to the column.
+
+```go
+type Mood string
+
+type Post struct {
+	ID   int64
+	Mood Mood `schema:"sqltype:ENUM('happy','sad')"`
+}
+
+Up: func(s *schema.Schema) {
+	s.CreateTable("posts", func(t *schema.Table) {
+		t.ID("id")
+		t.String("mood", schema.Required(), kilnmysql.Enum("happy", "sad"))
+	})
+},
+```
+
+To add or remove a value, change the column with the whole new list:
+`s.ChangeColumn("posts", "mood", schema.String, schema.Required(), kilnmysql.Enum("happy", "sad", "calm"))`.
+MySQL refuses to remove a value that rows still hold, and in strict mode (the default) refuses
+to insert a value that isn't in the list. Values can't contain a backslash, because its meaning
+in SQL depends on the server's `NO_BACKSLASH_ESCAPES` mode. `Enum` panics if one does.
 
 ### Masking personal data (`kilnmask`)
 

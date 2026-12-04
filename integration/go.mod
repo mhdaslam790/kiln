@@ -38,6 +38,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mhdaslam790/kiln/cache/rediscache v1.0.0
+	github.com/mhdaslam790/kiln/kilnmysql v0.0.0-00010101000000-000000000000
 	github.com/mhdaslam790/kiln/kilnpg v0.1.0
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/redis/go-redis/v9 v9.7.3
@@ -69,3 +70,5 @@ replace github.com/mhdaslam790/kiln/cache/rediscache => ../cache/rediscache
 replace github.com/mhdaslam790/kiln/kilnvalidate => ../kilnvalidate
 
 replace github.com/mhdaslam790/kiln/kilnpg => ../kilnpg
+
+replace github.com/mhdaslam790/kiln/kilnmysql => ../kilnmysql
