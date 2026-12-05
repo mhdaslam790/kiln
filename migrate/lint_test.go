@@ -94,6 +94,25 @@ func TestLintChecks(t *testing.T) {
 			s.DropColumn("posts", "title")
 		}, ""},
 		{"raw sql", "", func(s *schema.Schema) { s.Exec("UPDATE users SET age = 0") }, "raw-sql"},
+		// The SQL kilnpg.CreateEnum, AddEnumValue and DropEnum write is
+		// modelled, so it isn't reported as raw.
+		{"kilnpg enums are not raw", dialect.KindPostgres, func(s *schema.Schema) {
+			s.Exec(`CREATE TYPE "farming_log_status" AS ENUM ('success', 'failed', 'it''s skipped')`)
+			s.Exec(`ALTER TYPE "farming_log_status" ADD VALUE IF NOT EXISTS 'retrying'`)
+			s.CreateTable("farming_logs", func(t *schema.Table) {
+				t.ID("id")
+				t.String("status", schema.Required(), schema.SQLType(`"farming_log_status"`))
+			})
+			s.Exec(`DROP TYPE IF EXISTS "farming_log_status"`)
+		}, ""},
+		{"enum value for a type kiln didn't create", dialect.KindPostgres, func(s *schema.Schema) {
+			s.Exec(`ALTER TYPE "unknown" ADD VALUE 'x'`)
+		}, "raw-sql"},
+		{"enum next to real raw sql", dialect.KindPostgres, func(s *schema.Schema) {
+			s.Exec(`CREATE TYPE "mood" AS ENUM ('happy')`)
+			s.Exec("UPDATE users SET age = 0")
+		}, "raw-sql"},
+		{"go step", "", func(s *schema.Schema) { s.Do(nil) }, "raw-sql"},
 		{"allow unsafe", "", func(s *schema.Schema) {
 			s.AllowUnsafe("nick unused since v2.3", "drop-column")
 			s.DropColumn("users", "nick")
@@ -118,6 +137,23 @@ func TestLintChecks(t *testing.T) {
 				t.Fatalf("checks = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// An enum created by an earlier migration is known to a later one.
+func TestLintEnumAcrossMigrations(t *testing.T) {
+	create := Migration{Version: 2, Name: "create_enum", Up: func(s *schema.Schema) {
+		s.Exec(`CREATE TYPE "mood" AS ENUM ('happy', 'sad')`)
+	}, Down: func(s *schema.Schema) { s.Exec(`DROP TYPE IF EXISTS "mood"`) }}
+	add := Migration{Version: 3, Name: "add_value", Up: func(s *schema.Schema) {
+		s.Exec(`ALTER TYPE "mood" ADD VALUE IF NOT EXISTS 'calm'`)
+	}, Down: func(s *schema.Schema) {}}
+	fs, err := Lint(dialect.KindPostgres, []Migration{lintBase(), create, add}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := checksOf(fs); got != "" {
+		t.Fatalf("checks = %q, want none", got)
 	}
 }
 
