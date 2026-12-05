@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -122,6 +123,10 @@ func lintOps(kind dialect.Kind, before *schema.State, mg Migration, ops []schema
 		})
 	}
 	existing := func(table string) bool { return before.Tables[table] != nil && !created[table] }
+	// Enum statements kiln writes (kilnpg.CreateEnum, AddEnumValue, DropEnum)
+	// are modelled, as in kiln diff: replay them on a copy of the enums so
+	// that only SQL kiln doesn't understand is reported as raw.
+	enums := &schema.State{Enums: maps.Clone(before.Enums)}
 	column := func(table, name string) *schema.Column {
 		if t := before.Tables[table]; t != nil {
 			return t.Column(name)
@@ -237,7 +242,12 @@ func lintOps(kind dialect.Kind, before *schema.State, mg Migration, ops []schema
 					"run it when traffic is low on big tables")
 			}
 
-		case schema.Exec, schema.Do:
+		case schema.Exec:
+			opaque := enums.Opaque
+			if err := enums.Apply(o); err != nil || enums.Opaque != opaque {
+				add("raw-sql", "", "", "raw SQL / Go steps cannot be checked", "review it by hand")
+			}
+		case schema.Do:
 			add("raw-sql", "", "", "raw SQL / Go steps cannot be checked", "review it by hand")
 		}
 	}
