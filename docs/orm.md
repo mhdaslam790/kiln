@@ -1,0 +1,479 @@
+[kiln docs](README.md) › Using the ORM
+
+# Using the ORM
+
+## Models
+
+A model is a plain struct. Conventions cover most cases, and tags handle the rest.
+
+```go
+type User struct {
+	ID        int64                          // "ID" is the primary key, auto-increment
+	Name      string                         // column "name"
+	Email     string         `db:"email"`
+	Bio       *string                        // pointer = nullable
+	Prefs     map[string]any `db:"prefs,json"` // stored as JSON
+	CreatedAt time.Time                      // set on insert
+	UpdatedAt time.Time                      // set on insert and update
+	DeletedAt *time.Time                     // enables soft delete
+
+	Posts   []Post   // has many   (posts.user_id → users.id)
+	Profile *Profile // has one    (profiles.user_id → users.id)
+}
+
+type Post struct {
+	ID     int64
+	UserID int64
+	User   *User // belongs to  (posts.user_id → users.id)
+	Title  string
+}
+```
+
+| Rule | |
+|---|---|
+| Table name | snake_case plural of the type (`BlogPost` → `blog_posts`), or a `TableName() string` method |
+| Column name | snake_case of the field (`AvatarURL` → `avatar_url`), or `db:"name"` |
+| Primary key | the `ID` field, or fields tagged `primary`. Several `primary` fields make a composite key. |
+| `db` tag options | `primary`, `auto` / `noauto` (auto-increment), `json`, `readonly`, `omitempty`; `db:"-"` skips the field |
+| Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
+| Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
+
+The `schema:"..."` tag only matters to `kiln diff`/`pull` (see
+[Auto-generated migrations](migrations.md#auto-generated-migrations)). The ORM ignores it at runtime.
+
+## Querying
+
+```go
+db := orm.Open(sqlDB, dialect.Postgres())
+users := orm.For[User](db)
+
+u, err := users.FindByID(ctx, 1)                      // orm.ErrNotFound if missing
+u, err  = users.Find(ctx, q.Eq("email", "a@b.c"))     // first match
+list, err := users.FindAll(ctx,
+	q.Eq("active", true),
+	q.Or(q.Gt("age", 18), q.Null("age")),
+	q.Like("email", "%@corp.com"),
+	q.Sort("-created_at", "id"), q.Limit(20), q.Offset(40))
+n, err  := users.Count(ctx, q.In("role", "admin", "owner"))
+ok, err := users.Exists(ctx, q.Eq("email", e))
+
+if errors.Is(err, orm.ErrNotFound) { ... }
+```
+
+**Totals**, typed by the column (from [`kiln gen`](#typed-columns-compile-time-checked), or
+`q.Col[int64]("amount")`):
+
+```go
+c := domain.OrderCols
+total, err := orm.Sum(ctx, orders, c.Amount, c.Status.Eq("paid")) // int64, like the column
+avg, err := orm.Avg(ctx, orders, c.Amount)                        // float64 (integers not rounded)
+first, err := orm.Min(ctx, orders, c.CreatedAt)                   // time.Time; orm.ErrNotFound if none
+largest, err := orm.Max(ctx, orders, c.Amount)
+byStatus, err := orm.CountBy(ctx, orders, c.Status)              // map[Status]int64
+revenue, err := orm.SumBy(ctx, orders, c.Country, c.Amount)       // map[string]int64
+```
+
+They apply the same filters, scopes, soft delete and plugins as `FindAll` (with the tenant
+plugin, a tenant only adds up its own rows). `Sum` of nothing is 0. `CountBy`/`SumBy` leave out
+rows where the grouping column is NULL. For anything else, `db.Select` takes any query.
+
+**Filters**: `Eq Ne Lt Lte Gt Gte Like NotLike Null NotNull In NotIn InOf Between`,
+combined with `And Or Not`, plus `Expr("lower(email) = ?", e)` for raw SQL fragments.
+**Modifiers**: `Sort("-col")` (`-` means descending), `Limit`, `Offset`, `Page(page, size)`,
+`Select(cols...)`, `Distinct()`, `Group`, `Having`, `Join`, `LeftJoinOn`, `ForUpdate()`
+(row lock), `Unscoped()` (include soft-deleted rows).
+
+`Sort` fields and `Set` targets are always column names (`name`, `users.name`, even
+`display name`): kiln quotes them, so a `?sort=` parameter can't inject SQL, and an unknown
+name is an error. Check user input against your own list of sortable columns anyway, so users
+can't sort by columns you don't want exposed. Filter field names may be expressions
+(`q.Gt("COUNT(*)", 5)`), so never build those from user input, and a column whose name has a
+space can't be filtered by name (use `q.Expr`). `Update` of a row that no longer exists writes nothing and returns nil. Add a
+`db:"version,lock"` field to get `ErrStale` instead.
+
+Write `?` placeholders in `Expr` and raw SQL. They are converted to `$1`/`@p1` per dialect
+(`??` gives a literal `?`).
+
+**Inside JSON columns** (fields tagged `db:"prefs,json"`), on all four databases:
+
+```go
+users.FindAll(ctx, q.JSON("prefs", "theme").Eq("dark"))
+users.FindAll(ctx, q.JSON("prefs", "limits", "max").Gt(10))           // numbers compare as numbers
+users.FindAll(ctx, q.JSON("prefs", "beta").Eq(true))                  // JSON true/false
+users.FindAll(ctx, q.JSON("doc", "items", "0", "sku").Eq("A-1"))      // digits = array index
+users.FindAll(ctx, q.JSON("prefs", "note").IsNull())                  // missing or null
+users.FindAll(ctx, q.JSONContains("prefs", map[string]any{"beta": true})) // PostgreSQL, MySQL
+```
+
+The Go type of the value picks the comparison: text, number or boolean. Keys are sent as
+query parameters, so any key is safe, even one from user input. `JSONContains` (`@>` on
+PostgreSQL, `JSON_CONTAINS` on MySQL) returns an error on SQLite and SQL Server instead of
+running slowly. On PostgreSQL, index what you filter on, e.g. a GIN index for `JSONContains`.
+
+**Arbitrary queries** go into any struct or scalar:
+
+```go
+var stats []struct {
+	UserID int64 `db:"user_id"`
+	N      int   `db:"n"`
+}
+err = db.Select(ctx, &stats, q.From("posts").
+	Select("user_id", "COUNT(*) AS n").
+	Where(q.In("user_id", q.From("users").Select("id").Where(q.Eq("active", true)))). // sub-query
+	Group("user_id").
+	Having(q.Gt("COUNT(*)", 5)))
+
+var names []string
+err = db.Query(ctx, &names, "SELECT name FROM users WHERE age > ?", 30)   // raw SQL
+_, err = db.Exec(ctx, "UPDATE counters SET n = n + 1 WHERE id = ?", 1)
+```
+
+### Typed columns (compile-time checked)
+
+Column names as strings (`q.Eq("emial", x)`) compile even when misspelled. Run
+`kiln gen` once to get typed columns instead. The compiler then checks both the
+**column name** and the **value type**:
+
+```bash
+kiln gen        # writes internal/domain/kiln_cols.go
+```
+
+```go
+c := domain.UserCols
+
+adults, err := users.FindAll(ctx, c.Age.Gte(18), c.Status.Eq("active"), c.CreatedAt.Desc())
+u, err := users.Find(ctx, c.Email.Eq("ann@x.io"))
+n, err := users.UpdateAny(ctx, c.Email.In("a@x.io", "b@x.io"), c.Status.Set("active"), c.Age.Inc(1))
+err = db.Select(ctx, &names, users.Query(q.Select(q.Names(c.Name)...), c.Name.Asc()))
+
+users.Find(ctx, c.Emial.Eq("x"))   // compile error: type domain.userCols has no field or method Emial
+users.Find(ctx, c.Age.Eq("ten"))   // compile error: cannot use "ten" as int value
+```
+
+The generated file looks like this. Your own types (`Status`) and imported types
+(`time.Time`, `uuid.UUID`) are kept:
+
+```go
+// Code generated by kiln gen. DO NOT EDIT.
+var UserCols = userCols{ID: "id", Email: "email", Age: "age", Bio: "bio", Status: "status", ...}
+
+type userCols struct {
+	ID     q.Col[int64]
+	Email  q.Col[string]
+	Age    q.Col[int]
+	Bio    q.Col[string] // nullable: a *string field; use Bio.IsNull() / NotNull()
+	Status q.Col[Status]
+	...
+}
+```
+
+Every `q.Col[T]` has `Eq Ne Lt Lte Gt Gte Between In NotIn InQuery Like NotLike IsNull NotNull`,
+`EqCol` (compare two columns), `Asc`/`Desc`, `Set`/`SetNull`/`Inc` for `UpdateAny`, and `Of("u")`
+to qualify it for joins (`u.email`).
+
+Keeping the file current:
+
+- `kiln create`, `add-column`, `drop-column` and `rename-column` refresh it automatically once it
+  exists.
+- After editing structs by hand, run `kiln gen` again, or add `//go:generate kiln gen` to a
+  models file.
+- In CI, `kiln gen --check` fails when the file is stale.
+
+String columns keep working everywhere, so you can switch gradually. `orm.Describe(User{})` returns
+the same table and column information at runtime, which is useful for admin screens or exports.
+
+## Writing data
+
+```go
+err = users.Insert(ctx, &u)                // fills u.ID, CreatedAt, UpdatedAt
+err = users.InsertAll(ctx, batch)          // batched multi-row INSERTs; IDs filled in place
+err = users.Update(ctx, &u)                // all columns
+err = users.Update(ctx, &u, "Name")        // only these fields (+ updated_at)
+err = users.Save(ctx, &u)                  // insert if new, update otherwise
+err = users.Delete(ctx, &u)                // soft delete if the model has DeletedAt
+err = users.Restore(ctx, &u)               // undo a soft delete
+err = users.HardDelete(ctx, &u)            // real DELETE
+
+// Set-based writes
+n, err := users.UpdateAny(ctx, q.Lt("last_seen", cutoff), q.Set("active", false), q.Inc("logins", 1))
+n, err  = users.DeleteAny(ctx, q.Eq("spam", true))
+
+// Upserts (PostgreSQL, MySQL, SQLite)
+users.Insert(ctx, &u, orm.OnConflictUpdate([]string{"email"}, "name")) // update name on conflict
+users.Insert(ctx, &u, orm.OnConflictDoNothing("email"))
+
+// Portable constraint errors
+if orm.IsUniqueViolation(err) { ... }
+if orm.IsForeignKeyViolation(err) { ... }
+```
+
+### Update only what changed
+
+```go
+cs := orm.Track(&u)              // take a snapshot
+u.Name = "New name"
+cs.Changed()                     // []string{"Name"}
+users.UpdateChanged(ctx, &u, cs) // UPDATE users SET name = $1, updated_at = $2 WHERE id = $3
+```
+
+Without changes, `UpdateChanged` sends no query at all. After a successful update, the
+snapshot is reset.
+
+### Optimistic locking
+
+Two people open the same record, both edit it, and the second save silently overwrites the
+first. Tag an integer field with `lock` and kiln refuses that second save:
+
+```go
+type Doc struct {
+	ID      int64
+	Body    string
+	Version int `db:"version,lock"`
+}
+
+err := docs.Update(ctx, &doc) // UPDATE docs SET ..., version = version + 1 WHERE id = ? AND version = ?
+if errors.Is(err, orm.ErrStale) {
+	// someone saved first: reload and reapply, or tell the user
+}
+```
+
+- `Insert` starts the version at 1; each successful `Update` and `Delete` (soft or hard) bumps
+  it in the database and in your struct, so the next save works without a reload.
+- Partial updates (`Update(ctx, &doc, "Body")`) are checked too. The version itself is never
+  written from the struct: it only ever increases by one.
+- On `ErrStale` nothing was written and the struct is unchanged.
+- Bulk calls (`UpdateAny`, `DeleteAny`, `InsertAll` conflict updates) are explicit queries and
+  are not version-checked.
+- No database locks are held. Models without a `lock` field are not affected.
+
+Adding it to an existing table: `s.AddColumn("docs", "version", schema.Int, schema.Required(), schema.Default(0))`.
+
+### Composite primary keys
+
+```go
+type PostTag struct {
+	PostID int64  `db:"post_id,primary"`
+	Tag    string `db:"tag,primary"`
+	Weight int
+}
+tags := orm.For[PostTag](db)
+pt, err := tags.FindByPK(ctx, postID, "go") // keys in field order
+```
+
+### Cascade insert
+
+```go
+u := User{
+	Name:    "Ada",
+	Profile: &Profile{Bio: "..."},                        // has one
+	Posts:   []Post{{Title: "first"}, {Title: "second"}}, // has many
+}
+err := users.Insert(ctx, &u, orm.Cascade()) // one transaction; foreign keys set for you
+```
+
+Belongs-to parents are inserted first, then the record, then its children. Records that
+already have a primary key are linked, not re-inserted.
+
+## Associations
+
+Associations are loaded on demand:
+
+```go
+users.Preload(ctx, &u, "Posts", "Profile")
+users.PreloadAll(ctx, list, "Posts.Comments")                       // nested: one query per level
+db.Preload(ctx, &u, "Posts", q.Eq("published", true), q.Sort("-id")) // filtered
+```
+
+### Many-to-many
+
+Declare the join table with an `m2m` tag:
+
+```go
+type User struct {
+	ID    int64
+	Roles []Role `m2m:"user_roles"` // join columns user_id, role_id
+}
+
+type Article struct {
+	ID      int64
+	Related []Article `m2m:"related_articles,article_id,related_id"` // explicit columns (required for self-references)
+}
+```
+
+```go
+users.Preload(ctx, &u, "Roles")                         // join table, then roles: two queries
+db.Preload(ctx, &list, "Roles", q.Sort("name"))         // filters/sorting apply to the roles
+
+users.Link(ctx, &u, "Roles", &admin, &editor)           // add join rows; existing links are kept
+users.Link(ctx, &u, "Roles", roleID)                    // bare keys work too
+users.Unlink(ctx, &u, "Roles", &admin)                  // remove one link
+users.Unlink(ctx, &u, "Roles")                          // remove all of u's links
+
+users.Insert(ctx, &User{Roles: []Role{{Name: "new"}, existing}}, orm.Cascade()) // inserts new roles, links all
+```
+
+The join table is a normal table that you create in a migration:
+
+```go
+s.CreateTable("user_roles", func(t *schema.Table) {
+	t.References("user_id", "users", schema.Required(), schema.OnDelete("CASCADE"))
+	t.References("role_id", "roles", schema.Required(), schema.OnDelete("CASCADE"))
+	t.PrimaryKey("user_id", "role_id")
+})
+```
+
+## Transactions
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := users.Insert(ctx, &u); err != nil {
+		return err // any error rolls back (a panic does too)
+	}
+	// Nested: a SAVEPOINT; only this block rolls back if it fails.
+	_ = db.Transaction(ctx, func(ctx context.Context) error { ... })
+	return posts.Insert(ctx, &p)
+})
+
+db.TransactionOpts(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, fn)
+u, err := users.Find(ctx, q.Eq("id", 1), q.ForUpdate()) // SELECT ... FOR UPDATE, inside a tx
+```
+
+Always use the `ctx` passed into `fn`. That ctx carries the transaction.
+
+When a callback doesn't fit, for example a transaction that a test helper rolls back later,
+use `Begin`. You call `Commit` or `Rollback` yourself:
+
+```go
+tx, err := db.Begin(ctx, nil)
+err = users.Insert(tx.Context(), &u) // tx.Context() carries the transaction
+err = tx.Commit()                    // or tx.Rollback()
+```
+
+`Begin` inside a transaction returns `orm.ErrNestedBegin`; use `Transaction` there to get a
+savepoint.
+
+**Retrying deadlocks and serialization failures.** Under load, databases abort some
+transactions on purpose (deadlocks, `SERIALIZABLE` conflicts, MySQL lock wait timeouts, a
+busy SQLite file) and expect you to run them again. `WithRetry` does that:
+
+```go
+db := orm.Open(sqlDB, dialect.Postgres(), orm.WithRetry(3))
+
+err := db.Transaction(ctx, func(ctx context.Context) error { ... }) // up to 3 more attempts
+```
+
+- The **whole** function runs again in a new transaction, never one statement inside it, so
+  keep side effects (sending email, calling other services) outside the function.
+- Waits 10ms, 20ms, 40ms ... with jitter, at most 1s; stops early when `ctx` is done.
+- Only those errors are retried. Your own errors, constraint errors and `ErrStale` come back
+  at once. Nested transactions, `db.Begin` and single statements are not retried.
+- `dialect.ErrRetryable` is the error kind it checks, if you want to retry elsewhere:
+  `db.Dialect().Classify(err) == dialect.ErrRetryable`.
+
+## Pagination
+
+### Offset pages (with totals)
+
+```go
+page, err := users.Paginate(ctx, 2, 25, q.Sort("name"))
+// page.Items, page.Total, page.Page, page.PerPage, page.TotalPages
+```
+
+Use this when you need page numbers. Every call runs a `COUNT(*)`, and deep pages get slower.
+
+### Cursor pages (keyset)
+
+```go
+opts := orm.CursorOpts{Limit: 20, Sort: "-created_at"}
+page, err := users.Cursor(ctx, opts, q.Eq("active", true))
+// page.Items, page.HasNext, page.HasPrev, page.Next, page.Prev (opaque strings)
+
+opts.After = page.Next                  // following page
+next, err := users.Cursor(ctx, opts, q.Eq("active", true))
+
+opts.After, opts.Before = "", next.Prev // and back again
+prev, err := users.Cursor(ctx, opts, q.Eq("active", true))
+```
+
+Each page continues from the last row it saw
+(`WHERE created_at < ? OR (created_at = ? AND id < ?)`) instead of using `OFFSET`. Page
+10,000 is as fast as page 1, and rows aren't skipped or repeated when data changes between
+requests. Ties on the sort column are broken by the primary key. Sorting by a nullable column
+(a pointer or `sql.Null*` field) works too: rows with NULL come after every value when
+ascending and first when descending, the same on every database. Pass cursors to clients as
+is. A modified cursor returns `orm.ErrBadCursor`. Index the sort column for best performance.
+
+### Every row, with flat memory
+
+```go
+for u, err := range users.Iter(ctx, q.Eq("active", true), q.Sort("created_at")) {
+	if err != nil {
+		return err
+	}
+	send(u)
+}
+
+err := users.Each(ctx, 1000, func(u User) error { ...; return nil }, q.Eq("active", true))
+```
+
+`Iter` (for `range`) and `Each` (a callback, with your batch size) read a table of any size in
+keyset pages, so memory stays flat. No connection is held while your code runs, so the loop
+body can query and write, even on SQLite. Breaking out of the loop stops reading.
+
+- They follow a `q.Sort` on one field (then the primary key; NULLs last ascending, first
+  descending), or the primary key without one. `q.Limit` caps the total.
+- More sort fields or `q.Offset` are an error rather than a wrong result; use `Cursor` or
+  `Paginate` for those.
+
+## Hooks, scopes, logging, replicas
+
+**Hooks**: implement any of these on the model's pointer type:
+
+```go
+func (u *User) BeforeInsert(ctx context.Context) error { u.Email = strings.ToLower(u.Email); return nil }
+// BeforeInsert AfterInsert BeforeUpdate AfterUpdate BeforeDelete AfterDelete AfterFind
+```
+
+Returning an error aborts the operation. A failing `After*` hook rolls the write back.
+
+**Scopes**: a repo with permanent filters, which is useful for multi-tenancy:
+
+```go
+orders := orm.For[Order](db).Scope(q.Eq("tenant_id", tenantID))
+list, _ := orders.FindAll(ctx)                                         // always WHERE tenant_id = ...
+orders.UpdateAny(ctx, q.Eq("status", "new"), q.Set("status", "seen")) // scoped too
+```
+
+**Options for `orm.Open` / `orm.Connect`:**
+
+```go
+db := orm.Open(primary, dialect.Postgres(),
+	orm.WithLogger(slog.Default(), 200*time.Millisecond), // log queries; warn when slower than 200ms
+	orm.WithHook(func(ctx context.Context, e orm.Event) { // metrics/tracing: e.SQL, e.Args, e.Duration, e.Err
+		queryDuration.Observe(e.Duration.Seconds())
+	}),
+	orm.WithReplicas(replica1, replica2), // reads round-robin over replicas
+	orm.WithQueryTimeout(5*time.Second),  // no statement runs longer than this
+)
+
+u, err := users.Find(orm.UsePrimary(ctx), q.Eq("id", id)) // read your own write from the primary
+
+db.WithConn(ctx, func(ctx context.Context) error { // pin one connection (SET, temp tables, ...)
+	...
+})
+```
+
+With replicas, reads go to replicas and writes go to the primary. Anything inside a
+transaction uses the primary.
+
+**Query timeout.** One stuck query (a lock wait, a missing index) holds a connection until it
+finishes; enough of them exhaust the pool and the whole app stops. `WithQueryTimeout(d)` gives
+each statement at most `d`, including reading its rows:
+
+- an earlier deadline on `ctx` wins, so a request with 1s left is never given 5s;
+- it is per statement: a transaction may run longer, as long as each statement is quick
+  (`InsertAll` applies it per batch);
+- a timed-out call returns an error matching `context.DeadlineExceeded`, and the connection
+  goes back to the pool;
+- raw SQL through `db.Query` / `db.Exec` is covered too. Without the option nothing changes
+  and nothing is allocated.

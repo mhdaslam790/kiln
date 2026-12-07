@@ -28,6 +28,8 @@ jobs:
             kilnotel/go.sum
             kilnprom/go.sum
             kilnvalidate/go.sum
+            examples/rest/go.sum
+            examples/grpc/go.sum
       - run: go vet ./...
       - run: go test -race ./...
       - name: Allocation guard (no -race; fails if common operations allocate more)
@@ -69,6 +71,12 @@ jobs:
       - name: Sharding module
         working-directory: kilnshard
         run: go vet ./... && go test -race ./...
+      - name: REST example
+        working-directory: examples/rest
+        run: go vet ./... && go test -race ./...
+      - name: gRPC example
+        working-directory: examples/grpc
+        run: go vet ./... && go test -race ./...
       - name: SQLite end-to-end
         working-directory: integration
         run: go test -race ./...
@@ -106,6 +114,8 @@ jobs:
           (cd kilnbreaker && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnrw && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd kilnshard && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
+          (cd examples/rest && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
+          (cd examples/grpc && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
           (cd integration && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
 
   databases:

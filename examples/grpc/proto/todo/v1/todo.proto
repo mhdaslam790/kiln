@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package todo.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/mhdaslam790/kiln/examples/grpc/gen/todo/v1;todov1";
+
+// TodoService manages a tenant's projects and todos. Every call names its
+// tenant in the "x-tenant-id" metadata key.
+service TodoService {
+  rpc CreateProject(CreateProjectRequest) returns (Project);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc CreateTodo(CreateTodoRequest) returns (Todo);
+  // ListTodos returns one page, newest first. Pass next_page_token back as
+  // page_token for the following page.
+  rpc ListTodos(ListTodosRequest) returns (ListTodosResponse);
+  // UpdateTodo changes only the fields that are set.
+  rpc UpdateTodo(UpdateTodoRequest) returns (Todo);
+}
+
+message Project {
+  int64 id = 1;
+  string name = 2;
+  google.protobuf.Timestamp create_time = 3;
+  google.protobuf.Timestamp update_time = 4;
+}
+
+message Todo {
+  int64 id = 1;
+  int64 project_id = 2;
+  string title = 3;
+  bool done = 4;
+  google.protobuf.Timestamp create_time = 5;
+  google.protobuf.Timestamp update_time = 6;
+}
+
+message CreateProjectRequest {
+  string name = 1;
+}
+
+message ListProjectsRequest {}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message CreateTodoRequest {
+  int64 project_id = 1;
+  string title = 2;
+}
+
+message ListTodosRequest {
+  int32 page_size = 1; // default 20, at most 100
+  string page_token = 2;
+  optional bool done = 3;
+  int64 project_id = 4; // 0 = every project
+}
+
+message ListTodosResponse {
+  repeated Todo todos = 1;
+  string next_page_token = 2; // empty on the last page
+}
+
+message UpdateTodoRequest {
+  int64 id = 1;
+  optional string title = 2;
+  optional bool done = 3;
+}
