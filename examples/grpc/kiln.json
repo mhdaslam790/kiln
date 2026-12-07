@@ -1,0 +1,11 @@
+{
+  "dialect": "sqlite",
+  "migrations": "database/migrations",
+  "models": "internal/domain",
+  "runner": "cmd/migrate",
+  "seeds": "database/seeds",
+  "repositories": "internal/repository",
+  "usecases": "internal/usecase",
+  "tenant_column": "tenant_id",
+  "connect": "github.com/mhdaslam790/kiln/examples/grpc/internal/database.Connect"
+}
