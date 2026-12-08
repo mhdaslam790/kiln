@@ -84,6 +84,42 @@ versioning: no breaking changes within v1 (see [Stability](docs/stability.md)). 
 young, though. If you need the largest ecosystem or the most production mileage today, see the
 honest [comparison with GORM, ent, bun, sqlc and Bob](docs/comparison.md).
 
+## Plugins
+
+The things production apps end up building by hand come as plugins. Each is one line in
+`orm.Open`, your queries stay the same, and they combine:
+
+```go
+db := orm.Open(sqlDB, dialect.Postgres(),
+	tenant.Plugin("tenant_id"),                    // every query scoped to the request's tenant
+	audit.Plugin(audit.Actor(userIDFrom)),         // who changed what, in the same transaction
+	kilncrypt.Plugin(keys, email),                 // encrypted, still searchable columns
+	kilnvalidate.Plugin(),                         // validate tags checked before every write
+	kilnotel.Plugin(),                             // an OpenTelemetry span per statement
+	kilnprom.Plugin(prometheus.DefaultRegisterer), // latency, errors, pool usage
+	orm.Use(breaker),                              // fail fast while the database is down
+)
+```
+
+| Plugin | Package | What it gives you |
+|---|---|---|
+| [Multi-tenancy](docs/plugins.md#multi-tenancy-tenant) | `tenant` | Every query scoped to the tenant in `ctx`; a query without one is an error, not a leak. Optional PostgreSQL row-level security. |
+| [Audit log](docs/plugins.md#audit-log-audit) | `audit` | Who changed what and when, written in the same transaction as the change, with old → new values. |
+| [Encrypted columns](docs/plugins.md#encrypted-columns-kilncrypt) | `kilncrypt` | AES-256-GCM in your app, so the database and backups hold only ciphertext; still searchable by exact match. |
+| [Masking personal data](docs/plugins.md#masking-personal-data-kilnmask) | `kilnmask` | Tag fields once; mask them in API responses, logs and exports. |
+| [Validation](docs/plugins.md#validation-kilnvalidate) | `kilnvalidate` | `validate:"..."` tags checked before every insert and update. |
+| [Tracing](docs/plugins.md#tracing-and-metrics-kilnotel-kilnprom) | `kilnotel` | One OpenTelemetry span per statement, under the request's span. |
+| [Metrics](docs/plugins.md#tracing-and-metrics-kilnotel-kilnprom) | `kilnprom` | Prometheus latency, error and cache-hit metrics per table, plus pool metrics. |
+| [Circuit breaker](docs/plugins.md#circuit-breaker-kilnbreaker) | `kilnbreaker` | When the database is down, queries fail at once instead of piling up on timeouts. |
+| [Read your writes](docs/plugins.md#read-your-writes-kilnrw) | `kilnrw` | With read replicas, a user's reads go to the primary right after they write. |
+| [Sharding](docs/plugins.md#sharding-kilnshard) | `kilnshard` | Spread customers over several databases; run migrations and jobs on every shard. |
+| [PostgreSQL extras](docs/plugins.md#postgresql-arrays-and-enums-kilnpg) | `kilnpg` | Typed arrays with `ANY`, `@>` and `&&` filters; enum types in migrations. |
+| [MySQL extras](docs/plugins.md#mysql-and-mariadb-enums-kilnmysql) | `kilnmysql` | `ENUM` columns in models and migrations. |
+
+Apart from `tenant`, which is built in, each plugin is its own Go module: you download only
+the ones you use, and a plugin you don't install costs nothing. The [result cache](docs/caching.md) (memory or Redis) is built
+in, and [writing your own plugin](docs/plugins.md#writing-a-plugin) takes a few lines.
+
 ## Install
 
 ```bash
@@ -141,7 +177,7 @@ end-to-end tests.
 | **Generators** | `kiln create`, `add-column`, `add-index`, `scaffold` (repository + usecase layers) |
 | **Testing** | `ormtest` typed mocks; `kilntest` rolled-back transaction per test, with factories |
 | **Operations** | Read replicas, query timeouts, result cache (memory or Redis), prepared statement cache, portable constraint errors |
-| **Plugins** | Multi-tenancy, OpenTelemetry, Prometheus, validation, audit log, encrypted columns, data masking, circuit breaker, read-your-writes, sharding, PostgreSQL arrays and enums, MySQL enums |
+| **[Plugins](#plugins)** | Multi-tenancy, OpenTelemetry, Prometheus, validation, audit log, encrypted columns, data masking, circuit breaker, read-your-writes, sharding, PostgreSQL arrays and enums, MySQL enums |
 
 ## Documentation
 
