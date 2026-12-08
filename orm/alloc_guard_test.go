@@ -50,11 +50,11 @@ func TestAllocGuard(t *testing.T) {
 		{"Transaction", 9, func() { _ = db1.Transaction(ctx, func(context.Context) error { return nil }) }},
 		// Batch limits allow 1%: database/sql pool bookkeeping moves the
 		// count by ±2, while a per-record cost would add 100 or more.
-		{"InsertAll100", 655, func() { _ = users1.InsertAll(ctx, make100()) }},
+		{"InsertAll100", 640, func() { _ = users1.InsertAll(ctx, make100()) }},
 		// With a plugin installed, each hook costs at most one allocation
 		// per call (not per record).
 		{"Plugin/FindByID", 20, func() { _, _ = pusers.FindByID(ctx, 1) }},
-		{"Plugin/InsertAll100", 655, func() { _ = pusers.InsertAll(ctx, make100()) }},
+		{"Plugin/InsertAll100", 640, func() { _ = pusers.InsertAll(ctx, make100()) }},
 	} {
 		// The count is process-wide, so a GC emptying a sync.Pool or a
 		// database/sql background goroutine can add to one measurement

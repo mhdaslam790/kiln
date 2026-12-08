@@ -567,10 +567,14 @@ func assignPK(pk reflect.Value, raw any) error {
 }
 
 // InsertAll inserts many records ([]T, []*T, *[]T or *[]*T), filling in
-// primary keys. Rows are sent in batches inside one transaction: multi-row
-// INSERT ... RETURNING on Postgres and SQLite, multi-row INSERT on MySQL and
-// MERGE ... OUTPUT on SQL Server. Every record gets the id the database
-// stored for it.
+// primary keys. Rows are sent in batches: multi-row INSERT ... RETURNING on
+// Postgres and SQLite, multi-row INSERT on MySQL and MERGE ... OUTPUT on SQL
+// Server. Every record gets the id the database stored for it.
+//
+// It is all or nothing. When the records need several statements, they run
+// in one transaction. When they fit in one, that statement is atomic by
+// itself and no transaction is opened, unless an after-insert hook or an
+// after-write plugin must roll back with it (as for Insert).
 func (db *DB) InsertAll(ctx context.Context, recs any, opts ...InsertOption) error {
 	items, m, err := structSlice(recs)
 	if err != nil {
@@ -580,8 +584,9 @@ func (db *DB) InsertAll(ctx context.Context, recs any, opts ...InsertOption) err
 		return nil
 	}
 	o := applyInsertOpts(opts)
-	return db.Transaction(ctx, func(ctx context.Context) error {
-		if !db.canBulk(m, items, o) {
+	bulk := db.canBulk(m, items, o)
+	run := func(ctx context.Context) error {
+		if !bulk {
 			for _, v := range items {
 				if err := db.insertOne(ctx, m, v, o); err != nil {
 					return err
@@ -590,7 +595,21 @@ func (db *DB) InsertAll(ctx context.Context, recs any, opts ...InsertOption) err
 			return nil
 		}
 		return db.insertBulk(ctx, m, items, o)
-	})
+	}
+	// A single INSERT is atomic on its own: open a transaction only when an
+	// after hook or plugin must roll back with it, as Insert does. Several
+	// statements always share one, so a failure leaves no rows behind.
+	if (bulk && db.fitsOneStatement(m, len(items))) || (len(items) == 1 && !o.cascade) {
+		return db.atomic(ctx, m, run)
+	}
+	return db.Transaction(ctx, run)
+}
+
+// fitsOneStatement reports whether n records of m certainly go out as one
+// INSERT (it counts every field, more than the columns actually written).
+func (db *DB) fitsOneStatement(m *meta.Model, n int) bool {
+	maxParams, maxRows := db.bulkLimits()
+	return n <= maxRows && n*len(m.Fields) <= maxParams
 }
 
 func (db *DB) canBulk(m *meta.Model, items []reflect.Value, o insertOpts) bool {
