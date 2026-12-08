@@ -4,6 +4,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/mhdaslam790/kiln.svg)](https://pkg.go.dev/github.com/mhdaslam790/kiln)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Go Report Card](https://goreportcard.com/badge/github.com/mhdaslam790/kiln)](https://goreportcard.com/report/github.com/mhdaslam790/kiln)
+[![codecov](https://codecov.io/gh/mhdaslam790/kiln/graph/badge.svg)](https://codecov.io/gh/mhdaslam790/kiln)
 
 **Change a Go struct, get a safe SQL migration.** kiln writes migrations from your model
 changes, checks them for risky operations before they reach production, and gives you a typed

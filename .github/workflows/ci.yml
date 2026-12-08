@@ -174,7 +174,16 @@ jobs:
           MYSQL_DSN: root:secret@tcp(localhost:3306)/kiln?parseTime=true
           MSSQL_DSN: sqlserver://sa:Secret_Passw0rd@localhost:1433?database=master
           REDIS_ADDR: localhost:6379
-        run: go test -race -count=1 -p 1 -v ./...
+        # -coverpkg counts the kiln code these tests run, not the test module itself.
+        run: go test -race -count=1 -p 1 -v -coverpkg=github.com/mhdaslam790/kiln/... -coverprofile=coverage-integration.out ./...
+      - name: Unit test coverage
+        run: go test -count=1 -coverprofile=coverage-unit.out ./...
+      - name: Upload coverage
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage-unit.out,integration/coverage-integration.out
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false # forks have no token; coverage never blocks a PR
       - name: Integration tests with the prepared statement cache
         working-directory: integration
         env:
