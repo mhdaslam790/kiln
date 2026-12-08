@@ -17,8 +17,8 @@ import (
 // raise them only on purpose, with the reason in the commit message.
 // KILN_ALLOC_PRINT=1 go test -run AllocGuard -v ./orm prints every count.
 func TestAllocGuard(t *testing.T) {
-	if testing.Short() || raceEnabled {
-		t.Skip("allocation counts differ under -short / -race")
+	if testing.Short() || raceEnabled || testing.CoverMode() != "" {
+		t.Skip("allocation counts differ under -short, -race and -cover")
 	}
 	ctx := context.Background()
 	db1, _ := fakeDB(t, 1)
