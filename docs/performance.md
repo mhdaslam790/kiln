@@ -18,8 +18,10 @@ rows takes the same time as hand-written code and allocates less (15.8k vs 16.8k
 
 ## Against other Go ORMs
 
-Two kinds of measurement, each library at its latest release (kiln v1.13.2, GORM v1.31.2,
-ent v0.14.6, bun v1.3.0, rel v0.43.0). All times are per operation, in µs: **lower is better**.
+Two kinds of measurement, each library at its latest release (GORM v1.31.2, ent v0.14.6,
+bun v1.3.0, rel v0.43.0). The latency tables use kiln v1.13.3; the throughput tables were
+measured with v1.13.2, before the batch insert change described below. All times are per
+operation, in µs: **lower is better**.
 
 1. **Latency, p50 and p99** (the most controlled test): every library shares one connection
    pool and driver, the libraries take turns in 20 rounds with the order rotated each round, and
@@ -30,18 +32,22 @@ ent v0.14.6, bun v1.3.0, rel v0.43.0). All times are per operation, in µs: **lo
 
 In short:
 
-- **Reads and updates:** kiln had the lowest p99 of the ORMs for reads on all three databases,
-  and for updates on PostgreSQL and MySQL, in both of two full runs (on SQLite its update p99 was
-  the lowest in one run and the highest in the other: tail latency there is mostly GC timing).
-  It had the lowest p50 for 100-row reads on all three. On single-row reads and writes every ORM is within
-  a few µs of hand-written SQL, and kiln was first or second.
-- **Batch inserts are kiln's weak spot.** In the tables below (v1.13.2) its 100-row insert was
-  third on PostgreSQL and SQLite and last on MySQL (p50), because `InsertAll` always opened a
-  transaction: two extra round trips (`BEGIN` and `COMMIT`). From v1.13.3 a batch that fits in
-  one statement runs without one. Measured again with that change, kiln's 100-row insert went
-  from 37% to 17% slower than hand-written SQL on PostgreSQL (now second of the ORMs, after
-  bun), and from 55% to 18% on MySQL. MySQL still has one extra round trip, to read
-  `auto_increment_increment` so every record gets the right id.
+- **Reads:** kiln had the lowest p99 of the ORMs for reads on all three databases, and the
+  lowest p50 for 100-row reads, where it is within about 3% of hand-written SQL.
+- **Updates:** on PostgreSQL kiln's update p99 is the lowest by far (137 µs, the others
+  209–229). On MySQL and SQLite every ORM's update p99 is within about 30 µs and the order
+  changes from run to run.
+- **Single-row writes and reads:** every ORM is within a few µs of hand-written SQL; kiln was
+  first or second in each.
+- **Batch inserts are kiln's weakest operation.** Up to v1.13.2 `InsertAll` always opened a
+  transaction, costing two extra round trips (`BEGIN` and `COMMIT`). From v1.13.3, measured
+  here, a batch that fits in one statement runs without one: kiln's 100-row insert is now second
+  of the ORMs on PostgreSQL and SQLite, ahead of GORM and ent, and 16% slower than hand-written
+  SQL on PostgreSQL (37% before). On MySQL it is third, 22% slower than hand-written SQL: it
+  reads `auto_increment_increment` first so every record gets the right id, where GORM assumes
+  the ids go up by 1.
+- **bun's SQLite batch beats hand-written SQL** because bun writes the values into the SQL text,
+  and the SQLite driver parses that faster than it binds 800 parameters.
 - **SQLite batches are deliberately split** into statements of about 256 values, so 100 rows
   of 8 columns need several, inside a transaction. Larger statements were slower in every size
   we measured (100 rows: 550 µs at 256 values, 660–770 µs at 512 to 32,766).
@@ -50,27 +56,27 @@ In short:
 
 | PostgreSQL 18 | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 76 / 222 | 527 / 874 | **79** / **118** | 26 / **35** | **75** / **212** |
-| GORM | 79 / 225 | 474 / 901 | 80 / 221 | 29 / 39 | 129 / 295 |
-| ent | 78 / 224 | 545 / 937 | 80 / 221 | 30 / 41 | 90 / 256 |
-| bun | **73** / **218** | **374** / **818** | 86 / 227 | **25** / 38 | 87 / 232 |
-| *hand-written* | 74 / 219 | 386 / 732 | 75 / 212 | 24 / 32 | 74 / 169 |
+| **kiln** | 77 / 226 | 494 / 1,471 | **79** / **137** | 26 / **34** | **77** / **175** |
+| GORM | 79 / 225 | 506 / 1,440 | 80 / 209 | 28 / 38 | 134 / 269 |
+| ent | 78 / 226 | 642 / 2,263 | 80 / 217 | 29 / 39 | 91 / 200 |
+| bun | **74** / **223** | **417** / **1,437** | 85 / 229 | **25** / 35 | 84 / 182 |
+| *hand-written* | 74 / 220 | 426 / 1,382 | 75 / 201 | 24 / 31 | 75 / 150 |
 
 | MariaDB 13 | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | **80** / 95 | 514 / 804 | **64** / **90** | **30** / **38** | **93** / **266** |
-| GORM | 82 / 100 | **352** / 647 | 72 / 96 | 32 / 39 | 140 / 332 |
-| ent | 81 / **95** | 406 / 748 | 70 / 99 | 35 / 43 | 111 / 305 |
-| bun | 81 / 102 | 366 / **585** | 73 / 96 | 32 / 39 | 107 / 273 |
-| *hand-written* | 78 / 93 | 332 / 615 | 71 / 100 | 29 / 37 | 92 / 192 |
+| **kiln** | **80** / 94 | 400 / 697 | 70 / 125 | **29** / **38** | **95** / **193** |
+| GORM | 81 / 99 | **345** / **629** | 71 / 131 | 32 / 44 | 139 / 272 |
+| ent | **80** / **93** | 406 / 951 | 71 / **96** | 35 / 58 | 110 / 217 |
+| bun | **80** / 103 | 355 / 655 | **69** / 100 | 31 / 45 | 105 / 209 |
+| *hand-written* | 78 / 94 | 328 / 644 | 68 / 104 | 29 / 39 | 93 / 157 |
 
 | SQLite | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 18.2 / 40.5 | 252 / **514** | 11.9 / **17.7** | **6.5** / **11.9** | **49.8** / **139.7** |
-| GORM | 20.0 / **39.2** | 224 / 688 | 13.5 / 45.3 | 7.8 / 15.3 | 96.2 / 237.0 |
-| ent | 19.0 / 45.5 | 273 / 644 | 13.3 / 32.8 | 9.7 / 18.5 | 66.0 / 168.1 |
-| bun | **17.8** / 41.0 | **211** / 1,772 | **11.5** / 35.6 | 7.4 / 16.4 | 62.8 / 154.5 |
-| *hand-written* | 14.5 / 25.1 | 152 / 711 | 10.9 / 16.9 | 5.9 / 8.8 | 47.9 / 107.2 |
+| **kiln** | 20.2 / **31.0** | 369 / 528 | 13.2 / **17.1** | **6.5** / **10.6** | **69.2** / **145.3** |
+| GORM | 22.2 / 35.1 | 405 / 657 | 14.7 / 21.0 | 7.8 / 12.8 | 114.1 / 227.5 |
+| ent | 21.1 / 33.2 | 459 / 847 | 14.8 / 20.8 | 10.0 / 15.1 | 85.4 / 170.0 |
+| bun | **19.9** / 32.0 | **283** / **421** | **13.1** / 17.7 | 7.5 / 12.0 | 81.4 / 158.9 |
+| *hand-written* | 16.4 / 26.2 | 332 / 546 | 12.3 / 16.7 | 5.8 / 9.1 | 67.0 / 116.2 |
 
 Each cell is p50 / p99; the lowest ORM value of each is in **bold**. The p99 is where garbage
 collection pauses show, and those grow with allocations: kiln allocates the least of the full

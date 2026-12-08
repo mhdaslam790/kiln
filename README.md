@@ -76,8 +76,9 @@ err = todos.Update(ctx, &t, "Done") // writes only the changed column
   is always available.
 - **Fast, and measured.** About 0.6 µs of overhead per query over hand-written `database/sql`.
   Against GORM, ent and bun on PostgreSQL, MySQL and SQLite, kiln had the lowest p99 latency
-  for reads on all three (and for updates on PostgreSQL and MySQL), and the fastest 100-row reads. Batch inserts are its
-  weakest spot. CI fails if common operations start allocating more. See
+  for reads on all three (and for updates on PostgreSQL), and the fastest 100-row reads. Its
+  100-row insert is second of the ORMs on PostgreSQL and SQLite, and third on MySQL. CI fails
+  if common operations start allocating more. See
   [Performance](docs/performance.md#against-other-go-orms).
 
 kiln runs in production in its author's own services, and the core module follows semantic
