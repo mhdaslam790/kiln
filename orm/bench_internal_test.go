@@ -11,7 +11,7 @@ import (
 	"database/sql/driver"
 	"io"
 	"strings"
-
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +32,10 @@ type benchUser struct {
 
 var benchCols = []string{"id", "name", "email", "age", "bio", "active", "created_at", "updated_at"}
 
-type fakeDriver struct{ rows int }
+type fakeDriver struct {
+	rows   int
+	begins atomic.Int64 // transactions started
+}
 
 func (d *fakeDriver) Open(string) (driver.Conn, error) { return &fakeConn{d: d}, nil }
 
@@ -40,7 +43,7 @@ type fakeConn struct{ d *fakeDriver }
 
 func (c *fakeConn) Prepare(query string) (driver.Stmt, error) { return &fakeStmt{c: c, q: query}, nil }
 func (c *fakeConn) Close() error                              { return nil }
-func (c *fakeConn) Begin() (driver.Tx, error)                 { return fakeTx{}, nil }
+func (c *fakeConn) Begin() (driver.Tx, error)                 { c.d.begins.Add(1); return fakeTx{}, nil }
 func (c *fakeConn) CheckNamedValue(*driver.NamedValue) error  { return nil }
 
 func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
