@@ -14,7 +14,8 @@ the [REST and gRPC examples](../examples).
 | [Caching](caching.md) | Query result cache (memory or Redis) and the prepared statement cache |
 | [Testing your code](testing.md) | Typed mocks (`ormtest`) and rolled-back transactions with factories (`kilntest`) |
 | [Database notes and troubleshooting](databases.md) | Differences between PostgreSQL, MySQL/MariaDB, SQLite and SQL Server; common errors |
-| [Compared with other Go libraries](comparison.md) | GORM, ent, bun and rel side by side, and when to choose something else |
-| [Performance](performance.md) | Overhead per query, batched inserts, caching numbers, and how to reproduce them |
+| [Compared with other Go libraries](comparison.md) | GORM, ent, bun, rel, sqlc and Bob side by side, and when to choose something else |
+| [Performance](performance.md) | Overhead per query, an independent benchmark against other ORMs, batched inserts, caching numbers, and how to reproduce them |
+| [Stability and versioning](stability.md) | What the v1 compatibility promise covers, the sub-modules still at v0, supported Go and database versions |
 
 Working on kiln itself? See [CONTRIBUTING.md](../CONTRIBUTING.md).

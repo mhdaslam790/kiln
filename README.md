@@ -43,7 +43,7 @@ Set.Add(20261205164623, "add_todo_due_at",
 )
 ```
 
-Querying uses the same structs, with generics instead of `interface{}`:
+Querying uses the same structs, through typed generic repositories:
 
 ```go
 todos := orm.For[Todo](db)
@@ -55,9 +55,11 @@ err = todos.Update(ctx, &t, "Done") // writes only the changed column
 
 ## Why kiln
 
-- **Migrations are written for you.** `kiln diff` compares your structs with the migration
-  history (or the live database) and writes the difference as a Go migration. GORM's
-  AutoMigrate writes no files, and sqlc and bun leave migrations to you.
+- **Migrations are written for you, with nothing else to run.** `kiln diff` compares your
+  structs with the migration history and writes the difference as a Go migration. It needs no
+  database and no separate tool. (GORM and ent do this through Atlas, which plans against a
+  scratch database; bun's AutoMigrator compares with a live database; sqlc leaves migrations
+  to you.)
 - **Risky migrations are caught before production.** `kiln lint` flags table locks, data
   loss, `NOT NULL` columns without defaults on full tables, and missing tenant indexes.
 - **Multi-tenancy that fails safe.** With `tenant.Plugin("tenant_id")`, every query is scoped
@@ -68,12 +70,16 @@ err = todos.Update(ctx, &t, "Done") // writes only the changed column
 - **Plain Go.** Your models are plain structs, with no base type and no generated model code.
   The core has no dependencies (not even drivers), `ctx` comes first everywhere, and raw SQL
   is always available.
-- **Fast, and measured.** About 0.6 µs of overhead per query over hand-written `database/sql`,
-  and batched `InsertAll` is 3–13× faster than inserting rows one by one. CI fails if common
-  operations start allocating more. See [Performance](docs/performance.md).
+- **Fast, and measured.** About 0.6 µs of overhead per query over hand-written `database/sql`.
+  Against GORM, ent and bun on PostgreSQL, MySQL and SQLite, kiln had the lowest p99 latency
+  for reads on all three (and for updates on PostgreSQL and MySQL), and the fastest 100-row reads. Batch inserts are its
+  weakest spot. CI fails if common operations start allocating more. See
+  [Performance](docs/performance.md#against-other-go-orms).
 
-kiln is new. If you need the largest ecosystem or the most production mileage today, see the
-honest [comparison with GORM, ent, bun and rel](docs/comparison.md).
+kiln runs in production in its author's own services, and the core module follows semantic
+versioning: no breaking changes within v1 (see [Stability](docs/stability.md)). It is still
+young, though. If you need the largest ecosystem or the most production mileage today, see the
+honest [comparison with GORM, ent, bun, sqlc and Bob](docs/comparison.md).
 
 ## Install
 
@@ -141,7 +147,7 @@ end-to-end tests.
 - [Migrations and seeds](docs/migrations.md): `kiln diff`, `kiln lint`, `kiln erd`
 - [Plugins](docs/plugins.md) · [Caching](docs/caching.md) · [Testing your code](docs/testing.md)
 - [CLI reference](docs/cli.md) · [How it works](docs/how-it-works.md) · [Database notes and troubleshooting](docs/databases.md)
-- [Compared with other Go libraries](docs/comparison.md) · [Performance](docs/performance.md)
+- [Compared with other Go libraries](docs/comparison.md) · [Performance](docs/performance.md) · [Stability and versioning](docs/stability.md)
 
 All docs: [docs/](docs/README.md)
 
