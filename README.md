@@ -3,12 +3,15 @@
 [![CI](https://github.com/mhdaslam790/kiln/actions/workflows/ci.yml/badge.svg)](https://github.com/mhdaslam790/kiln/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/mhdaslam790/kiln.svg)](https://pkg.go.dev/github.com/mhdaslam790/kiln)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go Report Card](https://goreportcard.com/badge/github.com/mhdaslam790/kiln)](https://goreportcard.com/report/github.com/mhdaslam790/kiln)
 
 **Change a Go struct, get a safe SQL migration.** kiln writes migrations from your model
 changes, checks them for risky operations before they reach production, and gives you a typed
 ORM on plain `database/sql`. It works on **PostgreSQL, MySQL/MariaDB, SQLite and SQL Server**.
 
 ## See it work
+
+![kiln writes a migration when a field is added, and warns when a field is removed](docs/assets/demo.gif)
 
 Add a field to a model:
 
