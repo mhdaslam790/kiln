@@ -10,6 +10,24 @@ db := orm.Open(sqlDB, dialect.Postgres(), myplugin.Plugin())
 
 `WithHook` and `WithLogger` are built on the same mechanism.
 
+| Plugin | Package | What it gives you |
+|---|---|---|
+| [Multi-tenancy](#multi-tenancy-tenant) | `tenant` | Every query scoped to the tenant in `ctx`; a query without one is an error, not a leak. Optional PostgreSQL row-level security. |
+| [Audit log](#audit-log-audit) | `audit` | Who changed what and when, written in the same transaction as the change, with old → new values. |
+| [Encrypted columns](#encrypted-columns-kilncrypt) | `kilncrypt` | AES-256-GCM in your app, so the database and backups hold only ciphertext; still searchable by exact match. |
+| [Masking personal data](#masking-personal-data-kilnmask) | `kilnmask` | Tag fields once; mask them in API responses, logs and exports. |
+| [Validation](#validation-kilnvalidate) | `kilnvalidate` | `validate:"..."` tags checked before every insert and update. |
+| [Tracing](#tracing-and-metrics-kilnotel-kilnprom) | `kilnotel` | One OpenTelemetry span per statement, under the request's span. |
+| [Metrics](#tracing-and-metrics-kilnotel-kilnprom) | `kilnprom` | Prometheus latency, error and cache-hit metrics per table, plus pool metrics. |
+| [Circuit breaker](#circuit-breaker-kilnbreaker) | `kilnbreaker` | When the database is down, queries fail at once instead of piling up on timeouts. |
+| [Read your writes](#read-your-writes-kilnrw) | `kilnrw` | With read replicas, a user's reads go to the primary right after they write. |
+| [Sharding](#sharding-kilnshard) | `kilnshard` | Spread customers over several databases; run migrations and jobs on every shard. |
+| [PostgreSQL extras](#postgresql-arrays-and-enums-kilnpg) | `kilnpg` | Typed arrays with `ANY`, `@>` and `&&` filters; enum types in migrations. |
+| [MySQL extras](#mysql-and-mariadb-enums-kilnmysql) | `kilnmysql` | `ENUM` columns in models and migrations. |
+
+Each plugin except `tenant` is its own module (`go get github.com/mhdaslam790/kiln/<package>`),
+so you download only what you use, and a plugin you don't install costs nothing.
+
 ### Multi-tenancy (`tenant`)
 
 Many customers (tenants) share the same tables, and each row names its owner in a tenant
