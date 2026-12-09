@@ -324,7 +324,8 @@ func (db *DB) FindAll(ctx context.Context, dst any, qs ...q.Querier) error {
 	return assignSlice(rv.Elem(), items)
 }
 
-// Count counts rows in table matching the queriers.
+// Count counts rows in table matching the queriers. It takes a table name,
+// not a model, so it doesn't skip soft-deleted rows: use Repo.Count for that.
 func (db *DB) Count(ctx context.Context, table string, qs ...q.Querier) (int64, error) {
 	return db.count(ctx, q.Apply(q.From(table), qs...))
 }
@@ -992,6 +993,8 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 		)
 		if soft {
 			set = []q.Mutation{q.Set(m.DeletedAt.Column, now)}
+			// Deleting again must keep the first deletion time.
+			where = q.And(where, q.Null(m.DeletedAt.Column))
 		}
 		if m.Version != nil {
 			var inc q.Mutation
@@ -1023,6 +1026,9 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 			}
 		}
 		if soft {
+			if n, err := res.RowsAffected(); err == nil && n == 0 {
+				return nil // already deleted: nothing changed, so no hooks or audit
+			}
 			setTime(v.FieldByIndex(m.DeletedAt.Index), now)
 		}
 		if err := db.afterWrite(ctx, nil, ActionDelete, m, v); err != nil {
