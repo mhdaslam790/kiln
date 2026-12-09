@@ -950,7 +950,9 @@ func bulkWritable(qq q.Query) error {
 	case len(qq.Joins) > 0:
 		return errors.New("orm: UpdateAny and DeleteAny don't take joins; filter with a sub-query instead, e.g. q.Col[int64](\"user_id\").InQuery(...)")
 	case qq.LimitN > 0 || qq.OffsetN > 0:
-		return errors.New("orm: UpdateAny and DeleteAny don't take q.Limit or q.Offset")
+		// MySQL and MariaDB refuse LIMIT in an IN sub-query, so the portable
+		// way is to read the ids first.
+		return errors.New("orm: UpdateAny and DeleteAny don't take q.Limit or q.Offset; select the ids first (FindAll or DB.Select with q.Limit), then filter with q.In(\"id\", ids...)")
 	case len(qq.GroupBy) > 0 || qq.HavingCond != nil:
 		return errors.New("orm: UpdateAny and DeleteAny don't take q.GroupBy or q.Having")
 	case qq.RawSQL != "":
