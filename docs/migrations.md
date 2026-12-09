@@ -53,6 +53,20 @@ Set.Add(20261209120000, "orders_soft_delete",
 ```
 
 Existing rows get `NULL`, so they stay visible. Then add `DeletedAt *time.Time` to the model.
+
+To turn soft deletes off again, `DropSoftDelete` drops `deleted_at` and makes you say what
+happens to the rows already soft-deleted, so they never come back by surprise:
+
+```go
+s.AlterTable("orders", func(a *schema.AlterTable) {
+	a.DropSoftDelete(schema.PurgeDeleted) // DELETE ... WHERE deleted_at IS NOT NULL, then drop the column
+	// or schema.KeepDeleted: they become ordinary rows again, visible to every query
+})
+```
+
+Remove the `DeletedAt` field from the model in the same release, and drop indexes on
+`deleted_at` first (SQLite refuses to drop an indexed column). `kiln drop-column Order
+deleted_at --deleted-rows purge` (or `keep`) edits the model and writes this migration.
 `Timestamps()` isn't offered on `AlterTable`: adding required columns to a table with rows
 needs a default, so add them with `a.DateTime("created_at", schema.Required(), schema.Default(...))`.
 
@@ -222,6 +236,7 @@ a table created in the **same** migration are never reported (it is still empty)
 | `concurrent-index-mixed` | error | A `Concurrently()` index together with other changes (PostgreSQL): those changes are no longer atomic |
 | `allow-unsafe-no-reason` | error | `s.AllowUnsafe` without a reason |
 | `drop-table`, `drop-column` | warning | Data loss, and the running app version breaks if it still uses them |
+| `delete-rows` | warning | `DropSoftDelete(schema.PurgeDeleted)` permanently deletes the soft-deleted rows |
 | `rename-table`, `rename-column` | warning | The running app version breaks. Safer: add, backfill, switch, drop |
 | `change-column-type` | warning | Rewrites the table under a lock; may lose data if the type narrows |
 | `set-not-null` | warning | Fails if any row is still `NULL`. The fix shows the backfill |

@@ -141,6 +141,10 @@ type AllowUnsafe struct {
 	Checks []string // empty means every check
 }
 
+// DeleteSoftDeleted permanently deletes the soft-deleted rows of Table
+// (Column IS NOT NULL). AlterTable.DropSoftDelete(PurgeDeleted) records it.
+type DeleteSoftDeleted struct{ Table, Column string }
+
 // Exec runs raw SQL.
 type Exec struct {
 	SQL  string
@@ -159,20 +163,21 @@ type Do struct {
 	Fn func(ctx context.Context, tx Executor) error
 }
 
-func (CreateTable) isOp()    {}
-func (DropTable) isOp()      {}
-func (RenameTable) isOp()    {}
-func (AddColumn) isOp()      {}
-func (DropColumn) isOp()     {}
-func (RenameColumn) isOp()   {}
-func (ChangeColumn) isOp()   {}
-func (AddForeignKey) isOp()  {}
-func (DropForeignKey) isOp() {}
-func (CreateIndex) isOp()    {}
-func (DropIndex) isOp()      {}
-func (Exec) isOp()           {}
-func (Do) isOp()             {}
-func (AllowUnsafe) isOp()    {}
+func (CreateTable) isOp()       {}
+func (DropTable) isOp()         {}
+func (RenameTable) isOp()       {}
+func (AddColumn) isOp()         {}
+func (DropColumn) isOp()        {}
+func (RenameColumn) isOp()      {}
+func (ChangeColumn) isOp()      {}
+func (AddForeignKey) isOp()     {}
+func (DropForeignKey) isOp()    {}
+func (CreateIndex) isOp()       {}
+func (DropIndex) isOp()         {}
+func (Exec) isOp()              {}
+func (DeleteSoftDeleted) isOp() {}
+func (Do) isOp()                {}
+func (AllowUnsafe) isOp()       {}
 
 // Schema accumulates operations in order.
 type Schema struct {
@@ -266,6 +271,12 @@ func (s *Schema) AddForeignKey(table, column, refTable, refColumn string, opts .
 func (s *Schema) DropForeignKey(table, name string) { s.add(DropForeignKey{Table: table, Name: name}) }
 
 // Exec runs raw SQL ('?' placeholders are rewritten per dialect).
+// DeleteSoftDeleted permanently deletes the rows of table whose deleted_at
+// is set. Usually recorded by AlterTable.DropSoftDelete(PurgeDeleted).
+func (s *Schema) DeleteSoftDeleted(table string) {
+	s.add(DeleteSoftDeleted{Table: table, Column: "deleted_at"})
+}
+
 func (s *Schema) Exec(sql string, args ...any) { s.add(Exec{SQL: sql, Args: args}) }
 
 // Do runs Go code inside the migration's transaction (data migrations).

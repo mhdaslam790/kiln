@@ -64,6 +64,7 @@ var Checks = map[string]Severity{
 	"concurrent-index-mixed":   Error,
 	"drop-table":               Warning,
 	"drop-column":              Warning,
+	"delete-rows":              Warning,
 	"rename-table":             Warning,
 	"rename-column":            Warning,
 	"change-column-type":       Warning,
@@ -195,6 +196,12 @@ func lintOps(kind dialect.Kind, before *schema.State, mg Migration, ops []schema
 			if column(o.Table, o.Name) != nil && existing(o.Table) {
 				add("drop-column", o.Table, o.Name, "drops the column and its data; the app version still running during the deploy breaks if it uses it",
 					"first deploy code that no longer reads or writes it, then drop it in a later release")
+			}
+
+		case schema.DeleteSoftDeleted:
+			if existing(o.Table) {
+				add("delete-rows", o.Table, o.Column, "permanently deletes the soft-deleted rows",
+					"back them up first if anyone may need them, or use schema.KeepDeleted")
 			}
 
 		case schema.RenameColumn:

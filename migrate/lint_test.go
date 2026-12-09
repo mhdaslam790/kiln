@@ -17,6 +17,7 @@ func lintBase() Migration {
 				t.String("email", schema.Required())
 				t.String("nick")
 				t.Int("age")
+				t.SoftDelete()
 			})
 		},
 		Down: func(s *schema.Schema) { s.DropTable("users") },
@@ -68,6 +69,12 @@ func TestLintChecks(t *testing.T) {
 			s.RenameTable("users", "people")
 		}, "drop-column rename-column rename-table"},
 		{"drop table", "", func(s *schema.Schema) { s.DropTable("users") }, "drop-table"},
+		{"drop soft delete, purging rows", "", func(s *schema.Schema) {
+			s.AlterTable("users", func(a *schema.AlterTable) { a.DropSoftDelete(schema.PurgeDeleted) })
+		}, "delete-rows drop-column"},
+		{"drop soft delete, keeping rows", "", func(s *schema.Schema) {
+			s.AlterTable("users", func(a *schema.AlterTable) { a.DropSoftDelete(schema.KeepDeleted) })
+		}, "drop-column"},
 		{"change type and nullability", "", func(s *schema.Schema) {
 			s.ChangeColumn("users", "age", schema.BigInt, schema.Required())
 		}, "change-column-type set-not-null"},
@@ -176,5 +183,12 @@ func TestLintScopeAndIrreversible(t *testing.T) {
 	f := all[0]
 	if f.Version != 2 || f.Table != "users" || f.Column != "nick" || !strings.Contains(f.String(), "fix: ") {
 		t.Fatalf("finding fields: %+v\n%s", f, f)
+	}
+}
+
+func TestRenderDeleteSoftDeleted(t *testing.T) {
+	got := renderOp(schema.DeleteSoftDeleted{Table: "orders", Column: "deleted_at"})
+	if len(got) != 1 || got[0] != `s.DeleteSoftDeleted("orders")` {
+		t.Fatalf("renderOp = %q", got)
 	}
 }

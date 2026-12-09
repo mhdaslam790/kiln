@@ -136,6 +136,9 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 	case schema.AllowUnsafe:
 		return nil, nil // lint marker, no SQL
 
+	case schema.DeleteSoftDeleted:
+		return one("DELETE FROM " + t(o.Table) + " WHERE " + t(o.Column) + " IS NOT NULL")
+
 	case schema.Exec:
 		st, err := d.Raw(o.SQL, o.Args)
 		if err != nil {

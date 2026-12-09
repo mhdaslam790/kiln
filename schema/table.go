@@ -114,6 +114,35 @@ func (a *AlterTable) ChangeColumn(name string, typ ColumnType, opts ...ColumnOpt
 // DropColumn("deleted_at").
 func (a *AlterTable) SoftDelete() { a.DateTime("deleted_at") }
 
+// DeletedRows says what DropSoftDelete does with the rows that are
+// already soft-deleted. There is no default: the choice is always written
+// in the migration.
+type DeletedRows uint8
+
+const (
+	// PurgeDeleted deletes the soft-deleted rows for good, then the column.
+	PurgeDeleted DeletedRows = iota + 1
+	// KeepDeleted keeps them: without deleted_at they are ordinary rows
+	// again, visible to every query.
+	KeepDeleted
+)
+
+// DropSoftDelete turns soft deletes off: it drops deleted_at, after
+// deleting the soft-deleted rows when rows is PurgeDeleted. Remove the
+// DeletedAt field from the model in the same release, and drop indexes on
+// deleted_at first. A Down with SoftDelete() brings the column back, not
+// the purged rows.
+func (a *AlterTable) DropSoftDelete(rows DeletedRows) {
+	switch rows {
+	case PurgeDeleted:
+		a.s.DeleteSoftDeleted(a.name)
+	case KeepDeleted:
+	default:
+		panic("schema: DropSoftDelete needs schema.PurgeDeleted or schema.KeepDeleted")
+	}
+	a.DropColumn("deleted_at")
+}
+
 // Unique adds a (composite) unique index, like Table.Unique.
 func (a *AlterTable) Unique(columns ...string) {
 	a.s.CreateUniqueIndex(a.name, "", columns)

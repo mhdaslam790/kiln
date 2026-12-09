@@ -108,8 +108,14 @@ func TestGenerators(t *testing.T) {
 	must(p.AddColumns("BlogPost", []string{"views:int", "meta:json", "summary:text:null"}))
 	must(p.RenameColumn("BlogPost", "views", "view_count"))
 	must(p.RenameColumn("BlogPost", "summary", "abstract")) // keeps schema:"type:text" (kiln diff saw a change otherwise)
-	must(p.DropColumns("BlogPost", []string{"published_at"}))
+	must(p.DropColumns("BlogPost", []string{"published_at"}, ""))
 	must(p.AddIndex("BlogPost", []string{"title"}, true))
+	if err := p.DropColumns("BlogPost", []string{"deleted_at"}, ""); err == nil || !strings.Contains(err.Error(), "--deleted-rows") {
+		t.Errorf("dropping deleted_at without a choice: %v", err)
+	}
+	if !strings.Contains(read(t, p.path("models/blog_post.go")), "DeletedAt") {
+		t.Error("a refused drop must leave the model as it was")
+	}
 
 	model = strings.Join(strings.Fields(read(t, p.path("models/blog_post.go"))), " ")
 	if !strings.Contains(model, "ViewCount int `db:\"view_count\"`") || strings.Contains(model, "PublishedAt") ||
@@ -140,6 +146,16 @@ func TestGenerators(t *testing.T) {
 	drop := read(t, p.path("db/migrations", want[6]))
 	if !strings.Contains(drop, `a.DateTime("published_at")`) {
 		t.Errorf("drop-column down should restore a nullable datetime:\n%s", drop)
+	}
+
+	// Dropping deleted_at writes DropSoftDelete with the chosen rows.
+	must(p.DropColumns("BlogPost", []string{"deleted_at"}, "purge"))
+	soft := read(t, p.path("db/migrations", "20260102030413_drop_deleted_at_from_blog_posts.go"))
+	if !strings.Contains(soft, `a.DropSoftDelete(schema.PurgeDeleted)`) || !strings.Contains(soft, `a.DateTime("deleted_at")`) {
+		t.Errorf("drop deleted_at migration:\n%s", soft)
+	}
+	if strings.Contains(read(t, p.path("models/blog_post.go")), "DeletedAt") {
+		t.Error("DeletedAt is still on the model")
 	}
 }
 

@@ -9,7 +9,7 @@ Run commands from anywhere inside your module. Paths come from `kiln.json`.
 | `kiln init [-d dialect] [--layout clean\|flat] [--migrations dir] [--models dir] [--runner dir] [--seeds dir] [--repositories dir] [--usecases dir] [--force]` | Create the config, the migrations and seeds packages, and the runner. With `--force`, it re-runs and regenerates the runner, keeping config values for flags you omit. |
 | `kiln create <Model> field:type... [--soft-delete] [--no-timestamps] [--table name]` | New model + create-table migration |
 | `kiln add-column <Model> field:type...` | Add fields to the model + migration |
-| `kiln drop-column <Model> column...` | Remove fields + migration. The Down restores the columns. |
+| `kiln drop-column <Model> column...` | Remove fields + migration. The Down restores the columns. Dropping `deleted_at` needs `--deleted-rows purge` or `keep`. |
 | `kiln rename-column <Model> old new` | Rename a field/column + migration |
 | `kiln add-index <Model\|table> column... [-u]` | Index (or unique index) migration |
 | `kiln drop-index <Model\|table> column... [-u]` | Drop-index migration |

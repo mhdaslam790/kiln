@@ -35,7 +35,7 @@ func TestLintEndToEnd(t *testing.T) {
 	}
 
 	// Dropping a column is a warning: fine by default, fails with --strict.
-	must(p.DropColumns("User", []string{"age"}))
+	must(p.DropColumns("User", []string{"age"}, ""))
 	log.Reset()
 	must(p.Lint(LintOptions{}))
 	out := log.String()

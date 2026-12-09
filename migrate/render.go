@@ -201,6 +201,8 @@ func renderOp(op schema.Op) []string {
 		return []string{"s.DropIndex(" + q(o.Table) + ", " + q(o.Name) + ")"}
 	case schema.Exec:
 		return []string{"s.Exec(" + q(o.SQL) + ")"}
+	case schema.DeleteSoftDeleted:
+		return []string{"s.DeleteSoftDeleted(" + q(o.Table) + ")"}
 	case schema.AllowUnsafe:
 		return []string{"s.AllowUnsafe(" + args([]string{q(o.Reason)}, quoteAll(o.Checks)) + ")"}
 	}
