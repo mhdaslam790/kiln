@@ -252,7 +252,13 @@ func (r *Repo[T]) Restore(ctx context.Context, rec *T) error {
 
 // UpdateAny applies mutations to all matching (non-deleted) records and
 // refreshes updated_at when the model has one.
+// where may be nil only on a scoped repository (Scope), to update the
+// whole scope; the soft-delete filter doesn't count. Pass q.Expr("1=1") to
+// update every row of an unscoped one.
 func (r *Repo[T]) UpdateAny(ctx context.Context, where q.Filter, muts ...q.Mutation) (int64, error) {
+	if where == nil && len(r.scopes) == 0 {
+		return 0, errNoFilter("UpdateAny")
+	}
 	if r.m.UpdatedAt != nil {
 		has := false
 		for _, m := range muts {
@@ -268,8 +274,12 @@ func (r *Repo[T]) UpdateAny(ctx context.Context, where q.Filter, muts ...q.Mutat
 }
 
 // DeleteAny deletes all matching records; soft-delete models are marked
-// deleted instead. Returns the number of affected rows.
+// deleted instead. Returns the number of affected rows. As for UpdateAny,
+// where may be nil only on a scoped repository.
 func (r *Repo[T]) DeleteAny(ctx context.Context, where q.Filter) (int64, error) {
+	if where == nil && len(r.scopes) == 0 {
+		return 0, errNoFilter("DeleteAny")
+	}
 	qq := r.query([]q.Querier{where})
 	if r.m.DeletedAt != nil && !qq.IsUnscoped {
 		return r.db.updateAny(ctx, ActionDelete, qq, []q.Mutation{q.Set(r.m.DeletedAt.Column, r.db.now())})

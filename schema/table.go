@@ -108,6 +108,17 @@ func (a *AlterTable) ChangeColumn(name string, typ ColumnType, opts ...ColumnOpt
 	a.s.ChangeColumn(a.name, name, typ, opts...)
 }
 
+// SoftDelete adds a nullable deleted_at column to an existing table, to
+// turn on soft deletes (pairs with a DeletedAt *time.Time field on the
+// model). Existing rows get NULL, so they stay visible. Undo it in Down with
+// DropColumn("deleted_at").
+func (a *AlterTable) SoftDelete() { a.DateTime("deleted_at") }
+
+// Unique adds a (composite) unique index, like Table.Unique.
+func (a *AlterTable) Unique(columns ...string) {
+	a.s.CreateUniqueIndex(a.name, "", columns)
+}
+
 // References adds a BIGINT column with a foreign key to refTable(id) and an
 // index. On SQLite the key is declared inline in ADD COLUMN.
 func (a *AlterTable) References(column, refTable string, opts ...RefOption) {

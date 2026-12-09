@@ -324,7 +324,8 @@ func (db *DB) FindAll(ctx context.Context, dst any, qs ...q.Querier) error {
 	return assignSlice(rv.Elem(), items)
 }
 
-// Count counts rows in table matching the queriers.
+// Count counts rows in table matching the queriers. It takes a table name,
+// not a model, so it doesn't skip soft-deleted rows: use Repo.Count for that.
 func (db *DB) Count(ctx context.Context, table string, qs ...q.Querier) (int64, error) {
 	return db.count(ctx, q.Apply(q.From(table), qs...))
 }
@@ -903,6 +904,9 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 // UpdateAny applies mutations to every row matched by qq and returns the
 // number of affected rows.
 func (db *DB) UpdateAny(ctx context.Context, qq q.Query, muts ...q.Mutation) (int64, error) {
+	if qq.WhereCond == nil {
+		return 0, errNoFilter("UpdateAny")
+	}
 	return db.updateAny(ctx, ActionUpdate, qq, muts)
 }
 
@@ -911,6 +915,9 @@ func (db *DB) UpdateAny(ctx context.Context, qq q.Query, muts ...q.Mutation) (in
 func (db *DB) updateAny(ctx context.Context, action Action, qq q.Query, muts []q.Mutation) (int64, error) {
 	qq, muts, err := db.beforeQuery(ctx, action, nil, qq, muts)
 	if err != nil {
+		return 0, err
+	}
+	if err := bulkWritable(qq); err != nil {
 		return 0, err
 	}
 	st, err := db.dialect.Update(qq.Table, muts, qq.WhereCond)
@@ -923,6 +930,35 @@ func (db *DB) updateAny(ctx context.Context, action Action, qq q.Query, muts []q
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// errNoFilter refuses a bulk write without a filter: a forgotten or nil
+// filter must not write the whole table.
+func errNoFilter(fn string) error {
+	verb := "update"
+	if fn == "DeleteAny" {
+		verb = "delete"
+	}
+	return fmt.Errorf("orm: %s without a filter; use q.Expr(\"1=1\") to %s every row", fn, verb)
+}
+
+// bulkWritable rejects the parts of a query that UPDATE and DELETE cannot
+// carry. Dropping them would change which rows are written: without its
+// JOIN or LIMIT, a DeleteAny would delete more rows than its query selects.
+func bulkWritable(qq q.Query) error {
+	switch {
+	case len(qq.Joins) > 0:
+		return errors.New("orm: UpdateAny and DeleteAny don't take joins; filter with a sub-query instead, e.g. q.Col[int64](\"user_id\").InQuery(...)")
+	case qq.LimitN > 0 || qq.OffsetN > 0:
+		// MySQL and MariaDB refuse LIMIT in an IN sub-query, so the portable
+		// way is to read the ids first.
+		return errors.New("orm: UpdateAny and DeleteAny don't take q.Limit or q.Offset; select the ids first (FindAll or DB.Select with q.Limit), then filter with q.In(\"id\", ids...)")
+	case len(qq.GroupBy) > 0 || qq.HavingCond != nil:
+		return errors.New("orm: UpdateAny and DeleteAny don't take q.GroupBy or q.Having")
+	case qq.RawSQL != "":
+		return errors.New("orm: UpdateAny and DeleteAny don't take raw SQL; use DB.Exec")
+	}
+	return nil
 }
 
 // ---- delete ----------------------------------------------------------------
@@ -959,6 +995,8 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 		)
 		if soft {
 			set = []q.Mutation{q.Set(m.DeletedAt.Column, now)}
+			// Deleting again must keep the first deletion time.
+			where = q.And(where, q.Null(m.DeletedAt.Column))
 		}
 		if m.Version != nil {
 			var inc q.Mutation
@@ -990,6 +1028,9 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 			}
 		}
 		if soft {
+			if n, err := res.RowsAffected(); err == nil && n == 0 {
+				return nil // already deleted: nothing changed, so no hooks or audit
+			}
 			setTime(v.FieldByIndex(m.DeletedAt.Index), now)
 		}
 		if err := db.afterWrite(ctx, nil, ActionDelete, m, v); err != nil {
@@ -1002,10 +1043,13 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 // DeleteAny permanently deletes every row matched by qq.
 func (db *DB) DeleteAny(ctx context.Context, qq q.Query) (int64, error) {
 	if qq.WhereCond == nil {
-		return 0, errors.New("orm: DeleteAny without a filter; use q.Expr(\"1=1\") to delete everything")
+		return 0, errNoFilter("DeleteAny")
 	}
 	qq, _, err := db.beforeQuery(ctx, ActionDelete, nil, qq, nil)
 	if err != nil {
+		return 0, err
+	}
+	if err := bulkWritable(qq); err != nil {
 		return 0, err
 	}
 	st, err := db.dialect.Delete(qq.Table, qq.WhereCond)

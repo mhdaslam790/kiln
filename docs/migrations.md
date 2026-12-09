@@ -40,6 +40,22 @@ func init() {
 | Indexes / keys | `CreateIndex`, `CreateUniqueIndex`, `DropIndex`, `DropIndexIfExists`, `AddForeignKey`, `DropForeignKey` |
 | Escape hatches | `Exec(sql, args...)`, `Do(func)` |
 
+`AlterTable` takes the same column helpers as `CreateTable`, plus `SoftDelete()` and
+`Unique(...)`. To turn on soft deletes for a table that already has rows:
+
+```go
+Set.Add(20261209120000, "orders_soft_delete",
+	func(s *schema.Schema) {
+		s.AlterTable("orders", func(a *schema.AlterTable) { a.SoftDelete() }) // nullable deleted_at
+	},
+	func(s *schema.Schema) { s.DropColumn("orders", "deleted_at") },
+)
+```
+
+Existing rows get `NULL`, so they stay visible. Then add `DeletedAt *time.Time` to the model.
+`Timestamps()` isn't offered on `AlterTable`: adding required columns to a table with rows
+needs a default, so add them with `a.DateTime("created_at", schema.Required(), schema.Default(...))`.
+
 `ChangeColumn` describes the whole new column, the same on every database: options you leave
 out are removed. `ChangeColumn("t", "c", schema.Int, schema.Required())` drops an existing
 default; pass `schema.Default(...)` to keep one.

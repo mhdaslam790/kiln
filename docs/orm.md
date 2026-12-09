@@ -197,6 +197,8 @@ err = users.HardDelete(ctx, &u)            // real DELETE
 // Set-based writes
 n, err := users.UpdateAny(ctx, q.Lt("last_seen", cutoff), q.Set("active", false), q.Inc("logins", 1))
 n, err  = users.DeleteAny(ctx, q.Eq("spam", true))
+// A nil filter is an error, so a forgotten filter can't write the whole table.
+// Pass q.Expr("1=1") to mean every row; on a Scope'd repository, nil means the scope.
 
 // Upserts (PostgreSQL, MySQL, SQLite)
 users.Insert(ctx, &u, orm.OnConflictUpdate([]string{"email"}, "name")) // update name on conflict
@@ -206,6 +208,20 @@ users.Insert(ctx, &u, orm.OnConflictDoNothing("email"))
 if orm.IsUniqueViolation(err) { ... }
 if orm.IsForeignKeyViolation(err) { ... }
 ```
+
+### Soft delete
+
+A model with a `DeletedAt *time.Time` field is soft-deleted: `Delete` sets `deleted_at`,
+and every repository read (`Find`, `FindAll`, `Count`, `Exists`, `Paginate`, `Iter`,
+`Cursor`, aggregates, preloads, `users.Query()` in sub-queries) skips those rows unless
+you pass `q.Unscoped()`. Deleting a record that is already deleted changes nothing: it
+keeps the first deletion time and runs no hooks.
+
+Two places don't know your model, so they don't add the filter:
+
+- `db.Count(ctx, "users", ...)` takes a table name. Use `orm.For[User](db).Count` instead.
+- A join to a soft-deleted table (`q.Join("users", ...)` from posts) includes rows that join
+  to deleted users. Add `q.Null("users.deleted_at")` when you want only live ones.
 
 ### Update only what changed
 

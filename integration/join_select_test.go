@@ -68,3 +68,28 @@ type postWithAuthor struct {
 }
 
 func (postWithAuthor) TableName() string { return "posts" }
+
+// The INNER JOIN limits the delete to users who have posts. UPDATE and
+// DELETE cannot carry it, so DeleteAny must refuse rather than delete every
+// user the filter matches.
+func TestDeleteAnyRefusesJoin(t *testing.T) {
+	forEach(t, func(t *testing.T, db *orm.DB) {
+		ctx := context.Background()
+		users := orm.For[User](db)
+		writer := User{Name: "join-delete", Email: "writer@example.com"}
+		reader := User{Name: "join-delete", Email: "reader@example.com"}
+		must(t, users.Insert(ctx, &writer))
+		must(t, users.Insert(ctx, &reader))
+		must(t, orm.For[Post](db).Insert(ctx, &Post{UserID: writer.ID, Title: "by writer"}))
+
+		withPosts := users.Scope(q.Join("posts", "posts.user_id = users.id"))
+		if _, err := withPosts.DeleteAny(ctx, q.Eq("users.name", "join-delete")); err == nil {
+			t.Fatal("DeleteAny with a join: no error")
+		}
+		left, err := users.Count(ctx, q.Eq("name", "join-delete"))
+		must(t, err)
+		if left != 2 {
+			t.Fatalf("%d of 2 users left after a refused DeleteAny", left)
+		}
+	})
+}
