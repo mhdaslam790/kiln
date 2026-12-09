@@ -599,12 +599,28 @@ func (d *sqlDialect) Insert(ins Insert) (Stmt, error) {
 				b.w(" ON DUPLICATE KEY UPDATE ", qc, " = ", qc)
 			} else {
 				b.w(" ON DUPLICATE KEY UPDATE ")
+				// MySQL has no WHERE here: each column keeps its value unless
+				// every guard column matches. Assignments run left to right,
+				// but a guard column never changes value (it is kept, or set to
+				// the equal incoming value), so every IF sees the same answer.
+				guard := ""
+				for i, g := range oc.Guard {
+					if i > 0 {
+						guard += " AND "
+					}
+					qg := d.ident(g)
+					guard += qg + " <=> VALUES(" + qg + ")"
+				}
 				for i, c := range oc.Update {
 					if i > 0 {
 						b.w(", ")
 					}
 					qc := d.ident(c)
-					b.w(qc, " = VALUES(", qc, ")")
+					if guard == "" {
+						b.w(qc, " = VALUES(", qc, ")")
+					} else {
+						b.w(qc, " = IF(", guard, ", VALUES(", qc, "), ", qc, ")")
+					}
 				}
 			}
 		default:
@@ -629,6 +645,15 @@ func (d *sqlDialect) Insert(ins Insert) (Stmt, error) {
 					}
 					qc := d.ident(c)
 					b.w(qc, " = EXCLUDED.", qc)
+				}
+				for i, g := range oc.Guard {
+					if i == 0 {
+						b.w(" WHERE ")
+					} else {
+						b.w(" AND ")
+					}
+					qg := d.ident(g)
+					b.w(d.Quote(ins.Table), ".", qg, " = EXCLUDED.", qg)
 				}
 			}
 		}

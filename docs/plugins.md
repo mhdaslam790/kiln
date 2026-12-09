@@ -48,9 +48,14 @@ users.FindAll(tenant.Bypass(ctx))   // admin tools, background jobs: all tenants
 id, ok := tenant.From(ctx)          // read it back
 ```
 
-- Applies to every model with the column; other tables are untouched and need no tenant.
+- Applies to every table with the column, whatever struct you read it with: a read model
+  without the tenant field (`struct{ ID; Email }` on `users`) is filtered too, and can't
+  insert (it couldn't set the tenant). Other tables are untouched and need no tenant.
 - Filters selects, counts, pagination, preloads, updates and deletes (including `UpdateAny`
-  and `DeleteAny`).
+  and `DeleteAny`), joined tenant tables (in the `ON` clause, so a `LEFT JOIN` stays one) and
+  sub-queries (`col.InQuery(users.Query())`).
+- Upserts (`OnConflictUpdate`) only update a row of the same tenant: a conflict with another
+  tenant's row on a shared unique key (such as `email`) leaves it alone and returns no id.
 - Fills the column on insert. A record that names a different tenant, an update that moves a
   record, or `q.Set("tenant_id", ...)` returns `tenant.ErrCrossTenant`.
 - **Fails safe:** without a tenant in the `ctx`, queries on tenant tables return
@@ -58,8 +63,10 @@ id, ok := tenant.From(ctx)          // read it back
   column themselves.
 - Cached results are kept apart per tenant, because the filter is part of the cache key.
 - Works with `kilntest`: `tenant.With(kilntest.Tx(t, db), id)`.
-- **Not filtered:** raw SQL (`db.Query`, `db.Exec`, `q.SQL`), joined tables (only the queried
-  table) and many-to-many join tables. Scope those yourself.
+- **Not filtered:** raw SQL (`db.Query`, `db.Exec`, `q.SQL`, `q.Expr`) and many-to-many join
+  tables. Scope those yourself, or add row-level security (below).
+- The first query on a table whose struct lacks the tenant field asks the database once
+  whether that table has the column; the answer is cached.
 - Cost: the same as writing the filter by hand, plus about 0.15 µs per query. Add an index
   that starts with the tenant column on each tenant table; with `"tenant_column": "tenant_id"`
   in `kiln.json`, `kiln lint` reports tables that lack one.
@@ -496,6 +503,7 @@ unchanged.
 | `AfterBegin(ctx, *sql.Tx) error` | when a top-level transaction starts | per-transaction session settings (row-level security) |
 | `Allow(ctx) error` / `Done(ctx, err)` | around every statement and transaction start | decide whether to reach the database at all (circuit breaker) |
 | `Wrote(ctx)` / `ReadPrimary(ctx) bool` | after each successful write / before each replica read | route reads to the primary (read-your-writes) |
+| `UpsertGuard(*orm.ModelInfo) []string` | for each upsert (`OnConflictUpdate`) | name columns whose stored value must equal the incoming one for the row to be updated (`q.OnConflict.Guard`) |
 
 For example, a plugin that hides rows of archived projects:
 

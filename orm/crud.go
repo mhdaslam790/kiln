@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -469,7 +470,7 @@ func insertValues(m *meta.Model, v reflect.Value, dst []any) ([]any, error) {
 	return dst, nil
 }
 
-func conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConflict {
+func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConflict {
 	if o.conflict == nil {
 		return nil
 	}
@@ -483,6 +484,16 @@ func conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConflict {
 				continue
 			}
 			c.Update = append(c.Update, col)
+		}
+	}
+	if !c.DoNothing && len(c.Update) > 0 && len(db.upsertPlugins) > 0 {
+		c.Guard = append([]string(nil), c.Guard...)
+		for _, p := range db.upsertPlugins {
+			for _, g := range p.UpsertGuard(modelInfo(m)) {
+				if !slices.Contains(c.Guard, g) && slices.Contains(cols, g) {
+					c.Guard = append(c.Guard, g)
+				}
+			}
 		}
 	}
 	return &c
@@ -521,7 +532,7 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 	if err != nil {
 		return err
 	}
-	ins := dialect.Insert{Table: m.Table, Columns: cols, Rows: [][]any{vals}, OnConflict: conflictFor(o, m, cols)}
+	ins := dialect.Insert{Table: m.Table, Columns: cols, Rows: [][]any{vals}, OnConflict: db.conflictFor(o, m, cols)}
 	if retPK {
 		ins.Returning = m.PK.Column
 	}
@@ -734,7 +745,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 	n := min(chunk, len(items))
 	flat := make([]any, 0, n*len(cols))
 	rowsBuf := make([][]any, 0, n)
-	conflict := conflictFor(o, m, cols)
+	conflict := db.conflictFor(o, m, cols)
 	for start := 0; start < len(items); start += chunk {
 		part := items[start:min(start+chunk, len(items))]
 		flat, rowsBuf = flat[:0], rowsBuf[:0]

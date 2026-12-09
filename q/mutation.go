@@ -43,4 +43,9 @@ type OnConflict struct {
 	DoNothing bool
 	// Update lists columns to overwrite with the incoming values.
 	Update []string
+	// Guard lists columns that must already hold the incoming values for
+	// Update to apply; otherwise the conflicting row is left as it is (and
+	// returns no id, like DoNothing). The tenant plugin guards its column so
+	// an upsert can't overwrite another tenant's row. Each must be inserted.
+	Guard []string
 }
