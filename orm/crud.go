@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/mhdaslam790/kiln/dialect"
@@ -167,6 +168,15 @@ func scoped(m *meta.Model, qs []q.Querier) q.Query {
 	return qq
 }
 
+// ownColumns returns "table.*" for the query's main table, or "alias.*"
+// when the table is given with an alias ("posts p", "posts AS p").
+func ownColumns(table string) string {
+	if f := strings.Fields(table); len(f) > 1 {
+		table = f[len(f)-1]
+	}
+	return table + ".*"
+}
+
 func pkFilter(m *meta.Model, v reflect.Value) (q.Filter, error) {
 	if len(m.PKs) == 0 {
 		return nil, fmt.Errorf("orm: %s has no primary key", m.Type.Name())
@@ -222,6 +232,11 @@ func (db *DB) selectModels(ctx context.Context, m *meta.Model, qq q.Query) (refl
 	qq, _, err := db.beforeQuery(ctx, ActionSelect, m, qq, nil)
 	if err != nil {
 		return reflect.Value{}, err
+	}
+	if len(qq.Joins) > 0 && len(qq.Fields) == 0 && qq.RawSQL == "" {
+		// SELECT * would also return the joined tables' columns, and a
+		// joined "id" or "name" would overwrite the model's own.
+		qq.Fields = []string{ownColumns(qq.Table)}
 	}
 	st, err := db.dialect.Select(qq)
 	if err != nil {

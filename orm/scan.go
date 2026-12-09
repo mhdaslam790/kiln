@@ -103,8 +103,21 @@ func equalNames(a, b []string) bool {
 
 func buildPlan(m *meta.Model, names []string) *scanPlan {
 	p := &scanPlan{names: append([]string(nil), names...), cols: make([]colPlan, len(names))}
+	var seen map[*meta.Field]bool // fields already filled by an earlier column
 	for i, n := range names {
 		f := m.Field(n)
+		if f != nil && len(names) > 1 {
+			// A join can return a column name twice (SELECT posts.*, users.*):
+			// the first one fills the field, as the main table comes first.
+			if seen == nil {
+				seen = make(map[*meta.Field]bool, len(names))
+			}
+			if seen[f] {
+				f = nil
+			} else {
+				seen[f] = true
+			}
+		}
 		c := colPlan{f: f}
 		switch {
 		case f == nil:
