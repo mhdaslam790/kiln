@@ -11,14 +11,16 @@
 //	users.Insert(ctx, &u)               // sets u.TenantID = "acme"
 //	users.FindAll(context.Background()) // tenant.ErrNoTenant
 //
-// It applies to every model with the tenant column; other tables are not
-// touched. It fails safe: without a tenant in the context, queries on
-// those models return ErrNoTenant instead of running unfiltered. Use
-// Bypass for admin tools and background jobs that work across tenants.
+// It applies to every table with the tenant column, whatever struct reads
+// it: joined tables and sub-queries are filtered too, and upserts only
+// update rows of the same tenant. Other tables are not touched. It fails
+// safe: without a tenant in the context, queries on tenant tables return
+// ErrNoTenant instead of running unfiltered. Use Bypass for admin tools and
+// background jobs that work across tenants.
 //
-// Not filtered: raw SQL (db.Query, db.Exec, q.SQL), joined tables (only
-// the queried table is filtered) and many-to-many join tables. The added
-// condition is part of the SQL, so it shows up in logs and query plans.
+// Not filtered: raw SQL (db.Query, db.Exec, q.SQL, q.Expr) and
+// many-to-many join tables. The added condition is part of the SQL, so it
+// shows up in logs and query plans.
 package tenant
 
 import (
@@ -26,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 
 	"github.com/mhdaslam790/kiln/dialect"
@@ -110,14 +113,15 @@ func Plugin(column string, opts ...Option) orm.Option {
 	for _, o := range opts {
 		o(p)
 	}
-	if !p.rls {
-		return orm.Use(p)
-	}
 	return func(db *orm.DB) {
+		p.db = db
+		if !p.rls {
+			orm.Use(p)(db)
+			return
+		}
 		if db.Dialect().Kind() != dialect.KindPostgres {
 			panic("tenant: WithRLS needs PostgreSQL, not " + string(db.Dialect().Kind()))
 		}
-		p.db = db
 		orm.Use(&rlsPlugin{plugin: p})(db)
 	}
 }
@@ -125,8 +129,9 @@ func Plugin(column string, opts ...Option) orm.Option {
 type plugin struct {
 	column    string
 	qualified sync.Map // table -> "table.column"; bounded by the number of tables
+	tables    sync.Map // table -> bool: has the column (asked once, for tables whose model lacks it)
 	rls       bool
-	db        *orm.DB // set with rls
+	db        *orm.DB
 }
 
 func (p *plugin) Name() string { return "tenant" }
@@ -152,6 +157,70 @@ func (p *plugin) applies(m *orm.ModelInfo) bool {
 	return ok
 }
 
+// tenantTable reports whether table has the tenant column. A model with
+// the column answers at no cost. Otherwise (a struct without the tenant
+// field, such as a read model, or a query on a table no model was loaded
+// for) the database is asked once per table: the filter is SQL and needs
+// no struct field, so such reads must be filtered too.
+func (p *plugin) tenantTable(ctx context.Context, table string, m *orm.ModelInfo) (bool, error) {
+	if p.applies(m) {
+		return true, nil
+	}
+	if table == "" {
+		return false, nil
+	}
+	if v, ok := p.tables.Load(table); ok {
+		return v.(bool), nil
+	}
+	has, err := p.hasColumn(ctx, table)
+	if err != nil {
+		return false, fmt.Errorf("tenant: checking whether %s has %s: %w", table, p.column, err)
+	}
+	p.tables.Store(table, has)
+	return has, nil
+}
+
+// hasColumn asks the database whether table (optionally schema.table) has
+// the tenant column.
+func (p *plugin) hasColumn(ctx context.Context, table string) (bool, error) {
+	schemaName, name := "", table
+	if i := strings.LastIndexByte(table, '.'); i >= 0 {
+		schemaName, name = table[:i], table[i+1:]
+	}
+	var query string
+	args := []any{name, p.column}
+	switch p.db.Dialect().Kind() {
+	case dialect.KindSQLite:
+		query = "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?"
+		if schemaName != "" {
+			query = "SELECT COUNT(*) FROM pragma_table_info(?, ?) WHERE name = ?"
+			args = []any{name, schemaName, p.column}
+		}
+	case dialect.KindPostgres:
+		query = "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?"
+		if schemaName != "" {
+			query = "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_name = ?"
+			args = []any{schemaName, name, p.column}
+		}
+	case dialect.KindMySQL:
+		query = "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?"
+		if schemaName != "" {
+			query = "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_name = ?"
+			args = []any{schemaName, name, p.column}
+		}
+	case dialect.KindMSSQL:
+		query = "SELECT CASE WHEN COL_LENGTH(?, ?) IS NULL THEN 0 ELSE 1 END"
+		args = []any{table, p.column}
+	default:
+		return false, fmt.Errorf("unsupported dialect %s", p.db.Dialect().Kind())
+	}
+	var n int64
+	if err := p.db.Query(ctx, &n, query, args...); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (p *plugin) qualify(table string) string {
 	if v, ok := p.qualified.Load(table); ok {
 		return v.(string)
@@ -161,18 +230,42 @@ func (p *plugin) qualify(table string) string {
 }
 
 func (p *plugin) BeforeQuery(ctx context.Context, info *orm.QueryInfo) error {
-	if !p.applies(info.Model) {
-		return nil
+	main, err := p.tenantTable(ctx, info.Table, info.Model)
+	if err != nil {
+		return err
 	}
-	id, bypassed, err := lookup(ctx)
-	if p.rls && !p.db.InTransaction(ctx) {
+	if !main && len(info.Query.Joins) == 0 && !hasSubquery(info.Query.WhereCond) && !hasSubquery(info.Query.HavingCond) {
+		return nil // the common case for other tables: nothing to filter
+	}
+	id, bypassed, lerr := lookup(ctx)
+	if main && p.rls && !p.db.InTransaction(ctx) {
 		return fmt.Errorf("%w (%s %s)", ErrNoTransaction, info.Action, info.Table)
 	}
 	if bypassed {
 		return nil
 	}
+	// Joined tables and sub-queries on tenant tables are filtered too.
+	joins, jt, err := p.scopeJoins(ctx, info.Query.Joins, id)
 	if err != nil {
-		return fmt.Errorf("%w (%s %s)", err, info.Action, info.Table)
+		return err
+	}
+	where, wt, err := p.scopeFilter(ctx, info.Query.WhereCond, id)
+	if err != nil {
+		return err
+	}
+	having, ht, err := p.scopeFilter(ctx, info.Query.HavingCond, id)
+	if err != nil {
+		return err
+	}
+	if !main && !jt && !wt && !ht {
+		return nil
+	}
+	if lerr != nil {
+		return fmt.Errorf("%w (%s %s)", lerr, info.Action, info.Table)
+	}
+	info.Query.Joins, info.Query.WhereCond, info.Query.HavingCond = joins, where, having
+	if !main {
+		return nil
 	}
 	for _, m := range info.Set {
 		if m.Field != p.column && m.Field != p.qualify(info.Table) {
@@ -189,9 +282,194 @@ func (p *plugin) BeforeQuery(ctx context.Context, info *orm.QueryInfo) error {
 	return nil
 }
 
+// scopeJoins adds the tenant condition to the ON clause of every join to a
+// tenant table (in ON, not WHERE, so a LEFT JOIN stays a LEFT JOIN). It
+// returns a copy when it changed anything.
+func (p *plugin) scopeJoins(ctx context.Context, joins []q.JoinClause, id any) ([]q.JoinClause, bool, error) {
+	var out []q.JoinClause
+	for i, j := range joins {
+		name, qual := tableAndQualifier(j.Table)
+		ok, err := p.tenantTable(ctx, name, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = append([]q.JoinClause(nil), joins...)
+		}
+		j.On = "(" + j.On + ") AND " + p.db.Dialect().QuoteName(qual+"."+p.column) + " = ?"
+		j.Args = append(append([]any(nil), j.Args...), id)
+		out[i] = j
+	}
+	if out == nil {
+		return joins, false, nil
+	}
+	return out, true, nil
+}
+
+// scopeFilter filters the tenant tables of the sub-queries in f
+// (col.InQuery(...), or a sub-query compared to a column). It returns a
+// copy when it changed anything.
+func (p *plugin) scopeFilter(ctx context.Context, f q.Filter, id any) (q.Filter, bool, error) {
+	switch x := f.(type) {
+	case q.Cond:
+		if s, ok := x.Value.(q.Query); ok {
+			s, changed, err := p.scopeQuery(ctx, s, id)
+			if err != nil || !changed {
+				return f, false, err
+			}
+			x.Value = s
+			return x, true, nil
+		}
+		if len(x.Values) == 1 {
+			if s, ok := x.Values[0].(q.Query); ok {
+				s, changed, err := p.scopeQuery(ctx, s, id)
+				if err != nil || !changed {
+					return f, false, err
+				}
+				x.Values = []any{s}
+				return x, true, nil
+			}
+		}
+	case q.AndFilter:
+		inner, changed, err := p.scopeFilters(ctx, x.Inner, id)
+		if err != nil || !changed {
+			return f, false, err
+		}
+		return q.AndFilter{Inner: inner}, true, nil
+	case q.OrFilter:
+		inner, changed, err := p.scopeFilters(ctx, x.Inner, id)
+		if err != nil || !changed {
+			return f, false, err
+		}
+		return q.OrFilter{Inner: inner}, true, nil
+	case q.NotFilter:
+		inner, changed, err := p.scopeFilter(ctx, x.Inner, id)
+		if err != nil || !changed {
+			return f, false, err
+		}
+		return q.NotFilter{Inner: inner}, true, nil
+	}
+	return f, false, nil
+}
+
+func (p *plugin) scopeFilters(ctx context.Context, fs []q.Filter, id any) ([]q.Filter, bool, error) {
+	var out []q.Filter
+	for i, f := range fs {
+		g, changed, err := p.scopeFilter(ctx, f, id)
+		if err != nil {
+			return nil, false, err
+		}
+		if changed {
+			if out == nil {
+				out = append([]q.Filter(nil), fs...)
+			}
+			out[i] = g
+		}
+	}
+	if out == nil {
+		return fs, false, nil
+	}
+	return out, true, nil
+}
+
+// scopeQuery filters a sub-query: its own table, its joins and its own
+// sub-queries.
+func (p *plugin) scopeQuery(ctx context.Context, s q.Query, id any) (q.Query, bool, error) {
+	if s.RawSQL != "" {
+		return s, false, nil // raw SQL is never rewritten
+	}
+	name, qual := tableAndQualifier(s.Table)
+	main, err := p.tenantTable(ctx, name, nil)
+	if err != nil {
+		return s, false, err
+	}
+	joins, jt, err := p.scopeJoins(ctx, s.Joins, id)
+	if err != nil {
+		return s, false, err
+	}
+	where, wt, err := p.scopeFilter(ctx, s.WhereCond, id)
+	if err != nil {
+		return s, false, err
+	}
+	having, ht, err := p.scopeFilter(ctx, s.HavingCond, id)
+	if err != nil {
+		return s, false, err
+	}
+	if !main && !jt && !wt && !ht {
+		return s, false, nil
+	}
+	s.Joins, s.WhereCond, s.HavingCond = joins, where, having
+	if main {
+		s.WhereCond = q.And(s.WhereCond, q.Eq(qual+"."+p.column, id))
+	}
+	return s, true, nil
+}
+
+// hasSubquery reports whether f contains a sub-query, without allocating.
+func hasSubquery(f q.Filter) bool {
+	switch x := f.(type) {
+	case q.Cond:
+		if _, ok := x.Value.(q.Query); ok {
+			return true
+		}
+		if len(x.Values) == 1 {
+			_, ok := x.Values[0].(q.Query)
+			return ok
+		}
+	case q.AndFilter:
+		for _, g := range x.Inner {
+			if hasSubquery(g) {
+				return true
+			}
+		}
+	case q.OrFilter:
+		for _, g := range x.Inner {
+			if hasSubquery(g) {
+				return true
+			}
+		}
+	case q.NotFilter:
+		return hasSubquery(x.Inner)
+	}
+	return false
+}
+
+// tableAndQualifier splits "users", "users u" or "users AS u" into the
+// table name and the name its columns are qualified with.
+func tableAndQualifier(t string) (name, qual string) {
+	f := strings.Fields(t)
+	switch len(f) {
+	case 0:
+		return "", ""
+	case 1:
+		return f[0], f[0]
+	default:
+		return f[0], f[len(f)-1]
+	}
+}
+
+// UpsertGuard makes an upsert on a tenant table update only a row of the
+// same tenant. A unique key such as email may be shared by every tenant;
+// without the guard, a conflict with another tenant's row would overwrite it.
+func (p *plugin) UpsertGuard(m *orm.ModelInfo) []string {
+	if !p.applies(m) {
+		return nil
+	}
+	return []string{p.column}
+}
+
 func (p *plugin) BeforeWrite(ctx context.Context, w *orm.WriteInfo) error {
 	if !p.applies(w.Model) {
-		return nil
+		if w.Action != orm.ActionInsert {
+			return nil // updates and deletes are filtered by BeforeQuery
+		}
+		if ok, err := p.tenantTable(ctx, w.Table, w.Model); err != nil || !ok {
+			return err
+		}
+		return fmt.Errorf("%w: the struct for %s has no %s field, so an insert can't set the tenant", ErrNoTenant, w.Table, p.column)
 	}
 	if w.Action == orm.ActionUpdate && w.Fields != nil && !contains(w.Fields, p.column) {
 		return nil // the column is not written

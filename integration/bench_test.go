@@ -304,3 +304,21 @@ func BenchmarkTenantFindByID(b *testing.B) {
 		}
 	}
 }
+
+// A table without the tenant column, with the tenant plugin on.
+func BenchmarkTenantOtherTableFindByID(b *testing.B) {
+	db := benchDB(b, 0, 0, tenant.Plugin("tenant_id"))
+	posts := orm.For[Post](db)
+	ctx := tenant.With(context.Background(), int64(1))
+	p := Post{Title: "t"}
+	if err := posts.Insert(ctx, &p); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := posts.FindByID(ctx, p.ID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

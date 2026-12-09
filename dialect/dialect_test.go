@@ -179,6 +179,35 @@ func TestInsertDefaultValuesAndUpsert(t *testing.T) {
 		KindPostgres: `INSERT INTO "t" ("k", "v") VALUES ($1, $2) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v"`,
 		KindMySQL:    "INSERT INTO `t` (`k`, `v`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `v` = VALUES(`v`)",
 	})
+	guarded := Insert{Table: "t", Columns: []string{"k", "v", "tid"}, Rows: [][]any{{1, 2, 3}},
+		OnConflict: &q.OnConflict{Columns: []string{"k"}, Update: []string{"v", "tid"}, Guard: []string{"tid"}}}
+	got = map[Kind]string{}
+	for _, k := range []Kind{KindPostgres, KindMySQL, KindSQLite} {
+		st, err := all[k].Insert(guarded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[k] = st.SQL
+	}
+	check(t, "guarded upsert", got, want{
+		KindPostgres: `INSERT INTO "t" ("k", "v", "tid") VALUES ($1, $2, $3) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v", "tid" = EXCLUDED."tid" WHERE "t"."tid" = EXCLUDED."tid"`,
+		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `tid`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`tid` <=> VALUES(`tid`), VALUES(`v`), `v`), `tid` = IF(`tid` <=> VALUES(`tid`), VALUES(`tid`), `tid`)",
+		KindSQLite:   "INSERT INTO `t` (`k`, `v`, `tid`) VALUES (?, ?, ?) ON CONFLICT (`k`) DO UPDATE SET `v` = EXCLUDED.`v`, `tid` = EXCLUDED.`tid` WHERE `t`.`tid` = EXCLUDED.`tid`",
+	})
+	two := Insert{Table: "t", Columns: []string{"k", "v", "a", "b"}, Rows: [][]any{{1, 2, 3, 4}},
+		OnConflict: &q.OnConflict{Columns: []string{"k"}, Update: []string{"v"}, Guard: []string{"a", "b"}}}
+	got = map[Kind]string{}
+	for _, k := range []Kind{KindPostgres, KindMySQL} {
+		st, err := all[k].Insert(two)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[k] = st.SQL
+	}
+	check(t, "two guard columns", got, want{
+		KindPostgres: `INSERT INTO "t" ("k", "v", "a", "b") VALUES ($1, $2, $3, $4) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v" WHERE "t"."a" = EXCLUDED."a" AND "t"."b" = EXCLUDED."b"`,
+		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `a`, `b`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`a` <=> VALUES(`a`) AND `b` <=> VALUES(`b`), VALUES(`v`), `v`)",
+	})
 	st, _ := MySQL().Insert(Insert{Table: "t", Columns: []string{"k"}, Rows: [][]any{{1}}, OnConflict: &q.OnConflict{Columns: []string{"k"}, DoNothing: true}})
 	if st.SQL != "INSERT INTO `t` (`k`) VALUES (?) ON DUPLICATE KEY UPDATE `k` = `k`" {
 		t.Errorf("mysql do nothing: %s", st.SQL)
@@ -398,4 +427,36 @@ func TestQuoteDigitLedIdentifier(t *testing.T) {
 			t.Errorf("%s: number quoted: %s", d.Kind(), got)
 		}
 	}
+}
+
+func TestDropSoftDelete(t *testing.T) {
+	purge := ddl(t, func(s *schema.Schema) {
+		s.AlterTable("orders", func(a *schema.AlterTable) { a.DropSoftDelete(schema.PurgeDeleted) })
+	})
+	keep := ddl(t, func(s *schema.Schema) {
+		s.AlterTable("orders", func(a *schema.AlterTable) { a.DropSoftDelete(schema.KeepDeleted) })
+	})
+	check(t, "purge first", map[Kind]string{
+		KindPostgres: strings.SplitN(purge[KindPostgres], ";\n", 2)[0],
+		KindMySQL:    strings.SplitN(purge[KindMySQL], ";\n", 2)[0],
+		KindSQLite:   strings.SplitN(purge[KindSQLite], ";\n", 2)[0],
+		KindMSSQL:    strings.SplitN(purge[KindMSSQL], ";\n", 2)[0],
+	}, want{
+		KindPostgres: `DELETE FROM "orders" WHERE "deleted_at" IS NOT NULL`,
+		KindMySQL:    "DELETE FROM `orders` WHERE `deleted_at` IS NOT NULL",
+		KindSQLite:   "DELETE FROM `orders` WHERE `deleted_at` IS NOT NULL",
+		KindMSSQL:    `DELETE FROM [orders] WHERE [deleted_at] IS NOT NULL`,
+	})
+	for k := range all {
+		if !strings.HasSuffix(purge[k], keep[k]) || strings.Contains(keep[k], "DELETE") || !strings.Contains(keep[k], "deleted_at") {
+			t.Errorf("%s: purge = %q, keep = %q; want keep to drop only the column", k, purge[k], keep[k])
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("DropSoftDelete without a choice: no panic")
+		}
+	}()
+	var s schema.Schema
+	s.AlterTable("orders", func(a *schema.AlterTable) { a.DropSoftDelete(0) })
 }

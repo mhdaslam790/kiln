@@ -186,7 +186,9 @@ type DB struct {
 	writePlugins []WritePlugin // CheckPlugins last
 	checkPlugins int           // how many of writePlugins are CheckPlugins
 	readPlugins  []ReadPlugin
-	txPlugins    []TxPlugin
+	// upsertPlugins add guard columns to upserts (UpsertPlugin)
+	upsertPlugins []UpsertPlugin
+	txPlugins     []TxPlugin
 	// afterWritePlugins: AfterWritePlugin; makes single-record writes transactional
 	afterWritePlugins []AfterWritePlugin
 	now               func() time.Time

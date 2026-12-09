@@ -253,6 +253,10 @@ func (s *State) Apply(op Op) error {
 		}
 	case Do:
 		s.Opaque++
+	case DeleteSoftDeleted:
+		if _, err := tbl(o.Table); err != nil { // rows only, the shape is unchanged
+			return err
+		}
 	case AllowUnsafe:
 		// lint marker only
 	default:

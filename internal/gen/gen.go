@@ -173,7 +173,23 @@ func (p *Project) AddColumns(model string, args []string) error {
 
 // DropColumns removes fields from a model and writes the migration. The
 // Down side re-creates the columns from their Go types.
-func (p *Project) DropColumns(model string, columns []string) error {
+//
+// Dropping deleted_at turns soft deletes off, so deletedRows must say what
+// happens to the rows already soft-deleted: "purge" deletes them, "keep"
+// makes them ordinary rows again.
+func (p *Project) DropColumns(model string, columns []string, deletedRows string) error {
+	for _, c := range columns {
+		if meta.Snake(c) != "deleted_at" {
+			continue
+		}
+		switch deletedRows {
+		case "purge", "keep":
+		case "":
+			return errors.New("dropping deleted_at turns soft deletes off: pass --deleted-rows purge (delete the soft-deleted rows) or --deleted-rows keep (they become ordinary rows again)")
+		default:
+			return fmt.Errorf("--deleted-rows is purge or keep, not %q", deletedRows)
+		}
+	}
 	var up, down []string
 	var table, path string
 	for _, c := range columns {
@@ -190,7 +206,12 @@ func (p *Project) DropColumns(model string, columns []string) error {
 		if err != nil {
 			return err
 		}
-		up = append(up, fmt.Sprintf("s.DropColumn(%q, %q)", table, col))
+		if col == "deleted_at" {
+			rows := map[string]string{"purge": "schema.PurgeDeleted", "keep": "schema.KeepDeleted"}[deletedRows]
+			up = append(up, fmt.Sprintf("s.AlterTable(%q, func(a *schema.AlterTable) { a.DropSoftDelete(%s) })", table, rows))
+		} else {
+			up = append(up, fmt.Sprintf("s.DropColumn(%q, %q)", table, col))
+		}
 		spec := SpecFromGo(col, goType, isJSON)
 		spec.PrepareForAdd()
 		down = append(down, fmt.Sprintf("s.AlterTable(%q, func(a *schema.AlterTable) { %s })", table, spec.DSL("a")[0]))

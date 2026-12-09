@@ -134,13 +134,18 @@ Func of type func(context.Context) (*orm.DB, error); used instead of DATABASE_UR
 		RunE:    run(func(p *gen.Project, a []string) error { return p.AddColumns(a[0], a[1:]) }),
 	}
 
+	var deletedRows string
 	dropColumnCmd := &cobra.Command{
 		Use:     "drop-column <Model> <column>...",
 		Aliases: []string{"remove"},
 		Short:   "Remove columns from a model and generate the migration",
+		Example: "  kiln drop-column User nickname\n  kiln drop-column User deleted_at --deleted-rows purge",
 		Args:    cobra.MinimumNArgs(2),
-		RunE:    run(func(p *gen.Project, a []string) error { return p.DropColumns(a[0], a[1:]) }),
+		RunE: run(func(p *gen.Project, a []string) error {
+			return p.DropColumns(a[0], a[1:], deletedRows)
+		}),
 	}
+	dropColumnCmd.Flags().StringVar(&deletedRows, "deleted-rows", "", "required when dropping deleted_at: purge (delete soft-deleted rows) or keep (they become ordinary rows)")
 
 	renameColumnCmd := &cobra.Command{
 		Use:   "rename-column <Model> <old> <new>",

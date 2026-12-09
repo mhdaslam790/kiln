@@ -96,6 +96,16 @@ type AfterWritePlugin interface {
 	AfterWrite(ctx context.Context, w *WriteInfo) error
 }
 
+// UpsertPlugin protects upserts (OnConflictUpdate): for each upsert on a
+// model, UpsertGuard returns columns whose stored value must equal the
+// incoming one for the conflicting row to be updated (q.OnConflict.Guard).
+// The tenant plugin returns its column, so an upsert can't overwrite
+// another tenant's row through a unique key shared across tenants.
+type UpsertPlugin interface {
+	Plugin
+	UpsertGuard(m *ModelInfo) []string
+}
+
 // CheckPlugin is a WritePlugin that only checks records, such as
 // validation. Its BeforeWrite runs after every other plugin's, whatever the
 // order the plugins were given in, so it sees the values they fill in (a
@@ -195,12 +205,16 @@ func Use(p Plugin) Option {
 			db.readPlugins = append(db.readPlugins, rp)
 			hooked = true
 		}
+		if up, ok := p.(UpsertPlugin); ok {
+			db.upsertPlugins = append(db.upsertPlugins, up)
+			hooked = true
+		}
 		if tp, ok := p.(TxPlugin); ok {
 			db.txPlugins = append(db.txPlugins, tp)
 			hooked = true
 		}
 		if !hooked {
-			panic(fmt.Sprintf("orm: plugin %q implements none of BeforeQuery, BeforeWrite, AfterWrite, AfterRead, AfterQuery, AfterBegin, Allow/Done, Wrote/ReadPrimary", p.Name()))
+			panic(fmt.Sprintf("orm: plugin %q implements none of BeforeQuery, BeforeWrite, AfterWrite, AfterRead, AfterQuery, AfterBegin, UpsertGuard, Allow/Done, Wrote/ReadPrimary", p.Name()))
 		}
 	}
 }

@@ -49,3 +49,24 @@ func TestValueHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestTableAndQualifier(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"":             {"", ""},
+		"users":        {"users", "users"},
+		"users u":      {"users", "u"},
+		"users AS u":   {"users", "u"},
+		" app.users  ": {"app.users", "app.users"},
+	} {
+		if n, q := tableAndQualifier(in); n != want[0] || q != want[1] {
+			t.Errorf("tableAndQualifier(%q) = %q, %q; want %q, %q", in, n, q, want[0], want[1])
+		}
+	}
+}
+
+func TestUpsertGuardOnlyTenantModels(t *testing.T) {
+	p := &plugin{column: "tenant_id"}
+	if g := p.UpsertGuard(nil); g != nil {
+		t.Fatalf("UpsertGuard(nil) = %v", g)
+	}
+}
