@@ -24,6 +24,13 @@ go get github.com/mhdaslam790/kiln@latest gorm.io/gorm@latest gorm.io/driver/pos
 go mod tidy
 ```
 
+Check that the binaries really contain those versions: the suite pins older ones, and a later
+`go mod tidy` or `go get` can bring them back.
+
+```sh
+go build -o suite . && go version -m suite | grep -E 'kiln |gorm.io/gorm |entgo.io/ent |uptrace/bun |pgx/v5 '
+```
+
 Then add `"kiln": bench.CreateKiln()` to the map in `main.go` and `"kiln"` to
 `defaultBenchmarkNames`, and run:
 
@@ -44,7 +51,9 @@ go run ./cmd/multidb -db sqlite \
 ```
 
 Each benchmark drops and recreates the `models` table, so use an empty database. Run each
-benchmark several times and compare medians, because single runs vary by up to 10%.
+benchmark several times and compare medians, because single runs vary by up to 10%, and run
+everything you want to compare in one session on an idle machine: absolute times, batch
+inserts most of all, can differ by 2× between days.
 
 How `multidb` keeps the comparison fair:
 
