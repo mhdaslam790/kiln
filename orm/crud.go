@@ -903,6 +903,9 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 // UpdateAny applies mutations to every row matched by qq and returns the
 // number of affected rows.
 func (db *DB) UpdateAny(ctx context.Context, qq q.Query, muts ...q.Mutation) (int64, error) {
+	if qq.WhereCond == nil {
+		return 0, errNoFilter("UpdateAny")
+	}
 	return db.updateAny(ctx, ActionUpdate, qq, muts)
 }
 
@@ -926,6 +929,16 @@ func (db *DB) updateAny(ctx context.Context, action Action, qq q.Query, muts []q
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// errNoFilter refuses a bulk write without a filter: a forgotten or nil
+// filter must not write the whole table.
+func errNoFilter(fn string) error {
+	verb := "update"
+	if fn == "DeleteAny" {
+		verb = "delete"
+	}
+	return fmt.Errorf("orm: %s without a filter; use q.Expr(\"1=1\") to %s every row", fn, verb)
 }
 
 // bulkWritable rejects the parts of a query that UPDATE and DELETE cannot
@@ -1022,7 +1035,7 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 // DeleteAny permanently deletes every row matched by qq.
 func (db *DB) DeleteAny(ctx context.Context, qq q.Query) (int64, error) {
 	if qq.WhereCond == nil {
-		return 0, errors.New("orm: DeleteAny without a filter; use q.Expr(\"1=1\") to delete everything")
+		return 0, errNoFilter("DeleteAny")
 	}
 	qq, _, err := db.beforeQuery(ctx, ActionDelete, nil, qq, nil)
 	if err != nil {

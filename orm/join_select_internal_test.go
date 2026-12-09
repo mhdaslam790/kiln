@@ -71,3 +71,24 @@ func TestBulkWritesRefuseWhatTheyCannotCarry(t *testing.T) {
 		t.Errorf("DeleteAny with a filter: %v", err)
 	}
 }
+
+// An aggregate returns one value (or one per key of its own grouping), so a
+// grouping from the caller is refused rather than half-applied.
+func TestAggregatesRefuseGrouping(t *testing.T) {
+	ctx := context.Background()
+	db, _ := fakeDB(t, 1)
+	users := For[benchUser](db)
+	age, name := q.Col[int]("age"), q.Col[string]("name")
+	if _, err := Sum(ctx, users, age, q.Group("name")); err == nil {
+		t.Error("Sum with q.Group: no error")
+	}
+	if _, err := Max(ctx, users, age, q.Having(q.Gt("age", 1))); err == nil {
+		t.Error("Max with q.Having: no error")
+	}
+	if _, err := CountBy(ctx, users, name, q.Group("age")); err == nil {
+		t.Error("CountBy with q.Group: no error")
+	}
+	if _, err := SumBy(ctx, users, name, age, q.Group("age")); err == nil {
+		t.Error("SumBy with q.Group: no error")
+	}
+}

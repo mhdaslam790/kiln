@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mhdaslam790/kiln/q"
@@ -121,6 +122,14 @@ func SumBy[T any, K comparable, V Number](ctx context.Context, r *Repo[T], by q.
 // unquoted. Sorting, limit and offset don't apply to an aggregate.
 func (r *Repo[T]) aggregate(ctx context.Context, dst any, fn, col, by string, qs []q.Querier) error {
 	qq := r.query(qs)
+	if len(qq.GroupBy) > 0 {
+		// Sum would get one row per group and return the first; SumBy and
+		// CountBy would replace the grouping with their own.
+		return errors.New("orm: aggregates don't take q.Group; use CountBy or SumBy, or DB.Select for custom grouping")
+	}
+	if qq.HavingCond != nil && by == "" {
+		return errors.New("orm: q.Having needs a grouping; use CountBy or SumBy")
+	}
 	qq.Sorts, qq.LimitN, qq.OffsetN = nil, 0, 0
 	name := func(field string) (string, error) {
 		f := r.m.Field(field)

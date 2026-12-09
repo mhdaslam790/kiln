@@ -197,6 +197,8 @@ err = users.HardDelete(ctx, &u)            // real DELETE
 // Set-based writes
 n, err := users.UpdateAny(ctx, q.Lt("last_seen", cutoff), q.Set("active", false), q.Inc("logins", 1))
 n, err  = users.DeleteAny(ctx, q.Eq("spam", true))
+// A nil filter is an error, so a forgotten filter can't write the whole table.
+// Pass q.Expr("1=1") to mean every row; on a Scope'd repository, nil means the scope.
 
 // Upserts (PostgreSQL, MySQL, SQLite)
 users.Insert(ctx, &u, orm.OnConflictUpdate([]string{"email"}, "name")) // update name on conflict
