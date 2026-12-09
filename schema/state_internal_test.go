@@ -24,3 +24,21 @@ func TestStateDeleteSoftDeleted(t *testing.T) {
 		}
 	}
 }
+
+func TestDropSoftDeleteOps(t *testing.T) {
+	var keep Schema
+	keep.AlterTable("orders", func(a *AlterTable) { a.DropSoftDelete(KeepDeleted) })
+	if len(keep.Ops) != 1 {
+		t.Fatalf("KeepDeleted ops = %#v, want only the column drop", keep.Ops)
+	}
+	if d, ok := keep.Ops[0].(DropColumn); !ok || d.Name != "deleted_at" {
+		t.Fatalf("KeepDeleted op = %#v", keep.Ops[0])
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("DropSoftDelete(0): no panic")
+		}
+	}()
+	var none Schema
+	none.AlterTable("orders", func(a *AlterTable) { a.DropSoftDelete(0) })
+}

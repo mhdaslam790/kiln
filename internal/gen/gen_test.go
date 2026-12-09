@@ -113,6 +113,9 @@ func TestGenerators(t *testing.T) {
 	if err := p.DropColumns("BlogPost", []string{"deleted_at"}, ""); err == nil || !strings.Contains(err.Error(), "--deleted-rows") {
 		t.Errorf("dropping deleted_at without a choice: %v", err)
 	}
+	if err := p.DropColumns("BlogPost", []string{"deleted_at"}, "maybe"); err == nil || !strings.Contains(err.Error(), "purge or keep") {
+		t.Errorf("dropping deleted_at with --deleted-rows maybe: %v", err)
+	}
 	if !strings.Contains(read(t, p.path("models/blog_post.go")), "DeletedAt") {
 		t.Error("a refused drop must leave the model as it was")
 	}
