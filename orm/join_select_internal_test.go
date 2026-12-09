@@ -33,3 +33,41 @@ func TestFindAllWithJoin(t *testing.T) {
 		t.Fatalf("FindAll with a join = %+v", list)
 	}
 }
+
+// UPDATE and DELETE carry no JOIN, LIMIT or GROUP BY, so a query with them
+// is refused rather than run on more rows than it selects.
+func TestBulkWritesRefuseWhatTheyCannotCarry(t *testing.T) {
+	ctx := context.Background()
+	db, _ := fakeDB(t, 1)
+	users := For[benchUser](db)
+	base := q.From("bench_users").Where(q.Eq("active", true))
+	for name, qq := range map[string]q.Query{
+		"join":     base.LeftJoin("teams", "teams.id = bench_users.team_id"),
+		"limit":    base.Limit(10),
+		"offset":   base.Offset(10),
+		"group by": base.Group("age"),
+		"having":   base.Having(q.Gt("age", 1)),
+		"raw SQL":  q.SQL("SELECT 1"),
+	} {
+		if _, err := db.UpdateAny(ctx, qq, q.Set("active", false)); err == nil {
+			t.Errorf("UpdateAny with %s: no error", name)
+		}
+		if _, err := db.DeleteAny(ctx, qq); err == nil {
+			t.Errorf("DeleteAny with %s: no error", name)
+		}
+	}
+	joined := users.Scope(q.Join("teams", "teams.id = bench_users.team_id"))
+	if _, err := joined.UpdateAny(ctx, q.Eq("active", true), q.Set("active", false)); err == nil {
+		t.Error("Repo.UpdateAny with a joined scope: no error")
+	}
+	if _, err := joined.DeleteAny(ctx, q.Eq("active", true)); err == nil {
+		t.Error("Repo.DeleteAny with a joined scope: no error")
+	}
+	// Sorting and plain filters still work.
+	if _, err := db.UpdateAny(ctx, base.Sort("id"), q.Set("active", false)); err != nil {
+		t.Errorf("UpdateAny with a sort: %v", err)
+	}
+	if _, err := users.DeleteAny(ctx, q.Eq("active", true)); err != nil {
+		t.Errorf("DeleteAny with a filter: %v", err)
+	}
+}

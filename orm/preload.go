@@ -83,7 +83,7 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 		}
 		children := reflect.MakeSlice(reflect.SliceOf(tm.Type), 0, 0)
 		if len(targetKeys) > 0 {
-			qq := scoped(tm, append([]q.Querier{q.In(a.TargetCol, targetKeys...)}, levelQs...))
+			qq := scoped(tm, append([]q.Querier{q.In(tm.Table+"."+a.TargetCol, targetKeys...)}, levelQs...))
 			if children, err = db.selectModels(ctx, tm, qq); err != nil {
 				return err
 			}

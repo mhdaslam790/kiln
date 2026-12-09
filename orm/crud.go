@@ -913,6 +913,9 @@ func (db *DB) updateAny(ctx context.Context, action Action, qq q.Query, muts []q
 	if err != nil {
 		return 0, err
 	}
+	if err := bulkWritable(qq); err != nil {
+		return 0, err
+	}
 	st, err := db.dialect.Update(qq.Table, muts, qq.WhereCond)
 	if err != nil {
 		return 0, err
@@ -923,6 +926,23 @@ func (db *DB) updateAny(ctx context.Context, action Action, qq q.Query, muts []q
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// bulkWritable rejects the parts of a query that UPDATE and DELETE cannot
+// carry. Dropping them would change which rows are written: without its
+// JOIN or LIMIT, a DeleteAny would delete more rows than its query selects.
+func bulkWritable(qq q.Query) error {
+	switch {
+	case len(qq.Joins) > 0:
+		return errors.New("orm: UpdateAny and DeleteAny don't take joins; filter with a sub-query instead, e.g. q.Col[int64](\"user_id\").InQuery(...)")
+	case qq.LimitN > 0 || qq.OffsetN > 0:
+		return errors.New("orm: UpdateAny and DeleteAny don't take q.Limit or q.Offset")
+	case len(qq.GroupBy) > 0 || qq.HavingCond != nil:
+		return errors.New("orm: UpdateAny and DeleteAny don't take q.GroupBy or q.Having")
+	case qq.RawSQL != "":
+		return errors.New("orm: UpdateAny and DeleteAny don't take raw SQL; use DB.Exec")
+	}
+	return nil
 }
 
 // ---- delete ----------------------------------------------------------------
@@ -1006,6 +1026,9 @@ func (db *DB) DeleteAny(ctx context.Context, qq q.Query) (int64, error) {
 	}
 	qq, _, err := db.beforeQuery(ctx, ActionDelete, nil, qq, nil)
 	if err != nil {
+		return 0, err
+	}
+	if err := bulkWritable(qq); err != nil {
 		return 0, err
 	}
 	st, err := db.dialect.Delete(qq.Table, qq.WhereCond)
