@@ -18,65 +18,67 @@ rows takes the same time as hand-written code and allocates less (15.8k vs 16.8k
 
 ## Against other Go ORMs
 
-Two kinds of measurement, each library at its latest release (GORM v1.31.2, ent v0.14.6,
-bun v1.3.0, rel v0.43.0). The latency tables use kiln v1.13.3; the throughput tables were
-measured with v1.13.2, before the batch insert change described below. All times are per
-operation, in µs: **lower is better**.
+Two kinds of measurement, all in one session, with kiln v1.13.3 and each other library at its
+latest release (GORM v1.31.2, ent v0.14.6, bun v1.3.0, rel v0.43.0, pgx v5.13.0). All times are
+per operation, in µs: **lower is better**.
 
 1. **Latency, p50 and p99** (the most controlled test): every library shares one connection
    pool and driver, the libraries take turns in 20 rounds with the order rotated each round, and
    every operation is timed on its own: 20,000 per library per operation (1,000 for 100-row
-   inserts).
+   inserts). Background load on the machine hits every library equally.
 2. **Throughput**: the [go-orm-benchmarks](https://github.com/efectn/go-orm-benchmarks) suite on
    PostgreSQL, and the same operations in a harness for MySQL and SQLite. Medians of 5 runs.
+   Each library runs on its own for a few seconds, so a busy moment on the machine can favour
+   one library over another; compare libraries within a table, not with other measurements.
 
 In short:
 
 - **Reads:** kiln had the lowest p99 of the ORMs for reads on all three databases, and the
-  lowest p50 for 100-row reads, where it is within about 3% of hand-written SQL.
-- **Updates:** on PostgreSQL kiln's update p99 is the lowest by far (137 µs, the others
-  209–229). On MySQL and SQLite every ORM's update p99 is within about 30 µs and the order
-  changes from run to run.
-- **Single-row writes and reads:** every ORM is within a few µs of hand-written SQL; kiln was
-  first or second in each.
-- **Batch inserts are kiln's weakest operation.** Up to v1.13.2 `InsertAll` always opened a
-  transaction, costing two extra round trips (`BEGIN` and `COMMIT`). From v1.13.3, measured
-  here, a batch that fits in one statement runs without one: kiln's 100-row insert is now second
-  of the ORMs on PostgreSQL and SQLite, ahead of GORM and ent, and 16% slower than hand-written
-  SQL on PostgreSQL (37% before). On MySQL it is third, 22% slower than hand-written SQL: it
-  reads `auto_increment_increment` first so every record gets the right id, where GORM assumes
-  the ids go up by 1.
-- **bun's SQLite batch beats hand-written SQL** because bun writes the values into the SQL text,
-  and the SQLite driver parses that faster than it binds 800 parameters.
+  lowest p50 for 100-row reads, within 5% of hand-written SQL. In the throughput tests it was
+  the fastest ORM at reads on all three.
+- **Updates:** on PostgreSQL kiln's update p99 is the lowest by far (149 µs, the other ORMs
+  205–216, hand-written SQL 188). On MySQL every ORM's update p99 is within 5 µs; on SQLite
+  kiln's was the lowest in this run, but the order there changes between runs.
+- **Single-row writes and reads:** every ORM is within a few µs of hand-written SQL, so the
+  order among them is mostly noise.
+- **Batch inserts are kiln's weakest operation.** kiln's 100-row insert is second of the ORMs
+  on PostgreSQL (after bun, ahead of GORM and ent), 17% slower than hand-written SQL, and third
+  on MySQL and SQLite. Up to v1.13.2 `InsertAll` always opened a transaction, two extra round
+  trips (`BEGIN` and `COMMIT`); from v1.13.3 a batch that fits in one statement runs without
+  one. Timed batch by batch against the v1.13.2 pattern, that saves about 210 µs per 100 rows on
+  PostgreSQL and 115 µs on MariaDB.
+- **On MySQL** kiln reads `auto_increment_increment` before a batch (about 50 µs), so every
+  record gets the right id even on Galera or multi-primary setups; GORM assumes ids go up by 1.
 - **SQLite batches are deliberately split** into statements of about 256 values, so 100 rows
-  of 8 columns need several, inside a transaction. Larger statements were slower in every size
-  we measured (100 rows: 550 µs at 256 values, 660–770 µs at 512 to 32,766).
+  of 8 columns need several, inside a transaction, where GORM and bun send one. Larger
+  statements were slower for kiln in every size we measured (100 rows: 550 µs at 256 values,
+  660–770 µs at 512 to 32,766).
 
 ### Latency: p50 and p99
 
 | PostgreSQL 18 | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 77 / 226 | 494 / 1,471 | **79** / **137** | 26 / **34** | **77** / **175** |
-| GORM | 79 / 225 | 506 / 1,440 | 80 / 209 | 28 / 38 | 134 / 269 |
-| ent | 78 / 226 | 642 / 2,263 | 80 / 217 | 29 / 39 | 91 / 200 |
-| bun | **74** / **223** | **417** / **1,437** | 85 / 229 | **25** / 35 | 84 / 182 |
-| *hand-written* | 74 / 220 | 426 / 1,382 | 75 / 201 | 24 / 31 | 75 / 150 |
+| **kiln** | 76 / **220** | 685 / 2,389 | **76** / **149** | 26 / **35** | **74** / **220** |
+| GORM | 78 / 225 | 762 / 2,367 | 79 / 205 | 28 / 39 | 127 / 292 |
+| ent | 77 / 224 | 981 / 3,044 | 79 / 212 | 29 / 56 | 88 / 245 |
+| bun | **74** / 223 | **571** / **1,681** | 84 / 216 | **25** / 36 | 84 / 242 |
+| *hand-written* | 74 / 219 | 583 / 2,114 | 75 / 188 | 24 / 32 | 72 / 171 |
 
 | MariaDB 13 | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | **80** / 94 | 400 / 697 | 70 / 125 | **29** / **38** | **95** / **193** |
-| GORM | 81 / 99 | **345** / **629** | 71 / 131 | 32 / 44 | 139 / 272 |
-| ent | **80** / **93** | 406 / 951 | 71 / **96** | 35 / 58 | 110 / 217 |
-| bun | **80** / 103 | 355 / 655 | **69** / 100 | 31 / 45 | 105 / 209 |
-| *hand-written* | 78 / 94 | 328 / 644 | 68 / 104 | 29 / 39 | 93 / 157 |
+| **kiln** | 87 / **217** | 1,005 / 1,677 | 85 / 106 | **30** / **39** | **96** / **253** |
+| GORM | **85** / 222 | 944 / 1,623 | 86 / 107 | 32 / 41 | 139 / 292 |
+| ent | 86 / 222 | 1,125 / 2,388 | 87 / 109 | 35 / 44 | 110 / 265 |
+| bun | 87 / 227 | **873** / **1,509** | **83** / **104** | 32 / 41 | 106 / 266 |
+| *hand-written* | 85 / 215 | 812 / 1,390 | 82 / 101 | 30 / 37 | 94 / 184 |
 
 | SQLite | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 20.2 / **31.0** | 369 / 528 | 13.2 / **17.1** | **6.5** / **10.6** | **69.2** / **145.3** |
-| GORM | 22.2 / 35.1 | 405 / 657 | 14.7 / 21.0 | 7.8 / 12.8 | 114.1 / 227.5 |
-| ent | 21.1 / 33.2 | 459 / 847 | 14.8 / 20.8 | 10.0 / 15.1 | 85.4 / 170.0 |
-| bun | **19.9** / 32.0 | **283** / **421** | **13.1** / 17.7 | 7.5 / 12.0 | 81.4 / 158.9 |
-| *hand-written* | 16.4 / 26.2 | 332 / 546 | 12.3 / 16.7 | 5.8 / 9.1 | 67.0 / 116.2 |
+| **kiln** | 18.0 / 57.1 | 251 / 977 | 11.4 / **16.5** | **6.5** / **10.6** | **49.9** / **143.7** |
+| GORM | 19.9 / **45.5** | 225 / **582** | 13.1 / 25.3 | 7.8 / 15.2 | 95.4 / 265.3 |
+| ent | 19.0 / 108.6 | 276 / 666 | 12.8 / 23.3 | 9.8 / 16.8 | 66.2 / 210.0 |
+| bun | **17.7** / 119.8 | **212** / 1,420 | **11.1** / 23.0 | 7.4 / 16.5 | 62.2 / 180.9 |
+| *hand-written* | 14.2 / 105.3 | 152 / 525 | 10.5 / 13.6 | 5.9 / 8.7 | 47.8 / 128.9 |
 
 Each cell is p50 / p99; the lowest ORM value of each is in **bold**. The p99 is where garbage
 collection pauses show, and those grow with allocations: kiln allocates the least of the full
@@ -84,21 +86,19 @@ ORMs on reads and updates (see below), which is why its p99 stays close to hand-
 
 ### Throughput: PostgreSQL
 
-### PostgreSQL
-
 The go-orm-benchmarks suite, where each library opens its own connection (bun with its own
-driver, GORM in simple-protocol mode). That is why its batch insert numbers differ from the
-latency test above, where all libraries share one pgx driver:
+driver, GORM in simple-protocol mode), so its numbers differ from the latency test above, where
+all libraries share one pgx driver:
 
 | | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** v1.13.2 | **73** | **451** | **73** | **25** | **79** |
-| ent v0.14.6 | 76 | 832 | 74 | 29 | 95 |
-| bun v1.3.0 | 79 | 831 | 80 | 34 | 120 |
-| GORM v1.31.2 | 84 | 1,242 | 82 | 39 | 143 |
-| rel v0.43.0 | 102 | 1,002 | 106 | 31 | 167 |
-| *pgx v5.13.0 (hand-written SQL)* | 72 | 281 | 67 | 23 | 58 |
-| *sqlc (generated code, not an ORM)* | 67 | 287 | — | 23 | 61 |
+| **kiln** | 86 | **751** | 82 | **25** | **78** |
+| ent | **82** | 1,055 | **79** | 29 | 94 |
+| bun | 85 | 1,018 | 84 | 35 | 118 |
+| GORM | 87 | 1,520 | 86 | 38 | 142 |
+| rel | 107 | 1,231 | 107 | 31 | 167 |
+| *pgx (hand-written SQL)* | 82 | 300 | 83 | 23 | 56 |
+| *sqlc (generated code, not an ORM)* | 83 | 322 | — | 23 | 61 |
 
 Allocations per operation:
 
@@ -112,14 +112,12 @@ Allocations per operation:
 
 How to read it:
 
-- On PostgreSQL kiln was the fastest full ORM in all five operations, and its spread across runs was as
-  small as any (Read one: 25–26 µs over 5 runs).
-- On single-row work kiln is within a few µs of hand-written pgx: the network round trip
-  dominates, as it should.
-- Batched inserts are where hand-written code still wins clearly. In v1.13.2, measured here,
-  `InsertAll` always opened a transaction, costing two extra round trips (`BEGIN` and `COMMIT`)
-  that the pgx and sqlc versions skip. From v1.13.3 it skips them when the rows fit in one
-  statement.
+- kiln was the fastest ORM at 100-row inserts and at reads, with the smallest spread across
+  runs (Read one: 25 µs in all 5). On single-row writes every ORM except rel is within about
+  5 µs of the others and of hand-written pgx: the network round trip dominates, as it should.
+- Batched inserts are where hand-written code still wins clearly. The suite's pgx entry uses
+  PostgreSQL's `COPY` protocol, which isn't available through `database/sql` and doesn't return
+  the new ids; the ORMs all fill in each record's id.
 - sqlc's Update is left out: in this suite its insert doesn't read back the new id, so its
   update runs `WHERE id = 0` and changes no row. The same applies to the suite's `raw` entry.
 
@@ -132,15 +130,14 @@ suite's operations with the same driver and pool for every library
 
 | | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 88 | **413** | 89 | **30** | **97** |
-| GORM | **82** | 526 | 85 | 33 | 144 |
-| ent | 85 | 560 | 93 | 36 | 116 |
-| bun | 93 | 484 | **81** | 32 | 112 |
-| *hand-written `database/sql`* | 83 | 383 | 82 | 30 | 94 |
+| **kiln** | 86 | 491 | 84 | **30** | **100** |
+| GORM | 88 | 535 | 84 | 33 | 147 |
+| ent | 87 | 630 | 91 | 36 | 116 |
+| bun | **85** | **466** | **81** | 32 | 111 |
+| *hand-written `database/sql`* | 86 | 427 | 81 | 29 | 95 |
 
-- Reads: kiln is within 4% of hand-written SQL, and the fastest ORM.
-- Single-row writes: every library is within about 10% of the others, and that is less than
-  the spread between runs (kiln's update ranged from 71 to 93 µs). The time is spent in
+- Reads: kiln is within 5% of hand-written SQL, and the fastest ORM.
+- Single-row writes: every library is within a few µs of the others. The time is spent in
   MariaDB committing the row, not in the library.
 
 ### Throughput: SQLite
@@ -149,23 +146,23 @@ suite's operations with the same driver and pool for every library
 
 | | Insert | Insert 100 rows | Update | Read one | Read 100 rows |
 |---|---|---|---|---|---|
-| **kiln** | 20.3 | 275 | 12.7 | **6.7** | **54.5** |
-| GORM | 26.7 | 251 | 14.8 | 8.3 | 101.7 |
-| ent | 21.2 | 320 | 14.5 | 10.3 | 72.9 |
-| bun | **20.2** | **230** | **12.5** | 8.1 | 68.3 |
-| *hand-written `database/sql`* | 16.3 | 184 | 11.7 | 5.9 | 49.7 |
+| **kiln** | **20.0** | 273 | 12.6 | **6.7** | **54.3** |
+| GORM | 26.1 | 247 | 14.5 | 8.3 | 101.3 |
+| ent | 21.0 | 316 | 14.4 | 10.3 | 72.4 |
+| bun | **20.0** | **229** | **12.4** | 8.0 | 66.8 |
+| *hand-written `database/sql`* | 16.1 | 170 | 11.5 | 5.9 | 49.8 |
 
-- With no network, library overhead shows the most here. kiln reads one row 17% faster than the
-  next ORM, and 100 rows 20% faster.
-- Batch inserts of 100 rows are kiln's weakest result on SQLite. kiln sends about 256 values per
-  statement, which was the fastest size for 1,000 rows. At 100 rows that means three
-  statements where bun and GORM send one.
+- With no network, library overhead shows the most here. kiln reads one row 16% faster than the
+  next ORM, and 100 rows 19% faster.
+- 100-row inserts are kiln's weakest result on SQLite, for the reason above: several statements
+  where bun and GORM send one.
 
 ### Setup
 
 Apple M-series laptop, local servers (PostgreSQL 18, MariaDB 13), Go 1.26. Results vary by up to
-10% between runs, so treat differences smaller than that as a tie. To reproduce them, see
-[scripts/ormbench](../scripts/ormbench).
+10% between runs, and absolute times vary more between days (batch inserts most, since they
+wait on the disk), so treat differences smaller than that as a tie and compare libraries only
+within one table. To reproduce them, see [scripts/ormbench](../scripts/ormbench).
 
 ## How it stays fast
 
