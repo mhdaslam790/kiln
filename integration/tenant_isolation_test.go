@@ -121,6 +121,52 @@ func TestTenantIsolationEdges(t *testing.T) {
 				// sub-query is filtered to acme, and posts has no tenant column.
 				t.Fatalf("nested NOT InQuery = %+v", list)
 			}
+			// A sub-query compared with = (it returns one value).
+			gils := q.From("users").Select("id").Where(q.Eq("email", gil.Email))
+			list, err = posts.FindAll(acme, q.Eq("user_id", gils))
+			must(t, err)
+			if len(list) != 0 {
+				t.Fatalf("= (another tenant's user) = %+v, want none", list)
+			}
+			// Inside q.And, next to a plain filter.
+			list, err = posts.FindAll(acme, q.And(q.Like("title", "%post"), q.Col[int64]("user_id").InQuery(users.Query(q.Select("id")))))
+			must(t, err)
+			if len(list) != 1 || list[0].Title != "acme post" {
+				t.Fatalf("And(InQuery) = %+v", list)
+			}
+			// A sub-query with its own join to a tenant table, from a table without one.
+			ids := q.From("posts p2").Select("p2.id").Join("users u", "u.id = p2.user_id")
+			list, err = posts.FindAll(acme, q.Col[int64]("id").InQuery(ids))
+			must(t, err)
+			if len(list) != 1 || list[0].Title != "acme post" {
+				t.Fatalf("InQuery with a join = %+v", list)
+			}
+			// A sub-query in HAVING.
+			var counts []int64
+			must(t, db.Select(acme, &counts, q.From("posts").Select("COUNT(*) AS n").Group("user_id").
+				Having(q.Col[int64]("user_id").InQuery(users.Query(q.Select("id"))))))
+			if len(counts) != 1 {
+				t.Fatalf("HAVING InQuery: %d groups, want 1 (acme's user)", len(counts))
+			}
+		})
+
+		t.Run("schema-qualified table", func(t *testing.T) {
+			var name string
+			switch db.Dialect().Kind() {
+			case dialect.KindPostgres:
+				must(t, db.Query(context.Background(), &name, "SELECT current_schema()"))
+			case dialect.KindMySQL:
+				must(t, db.Query(context.Background(), &name, "SELECT DATABASE()"))
+			case dialect.KindSQLite:
+				name = "main"
+			default:
+				name = "dbo"
+			}
+			var emails []string
+			must(t, db.Select(acme, &emails, q.From(name+".users").Select("email")))
+			if len(emails) != 1 || emails[0] != ann.Email {
+				t.Fatalf("%s.users = %v, want only ann", name, emails)
+			}
 		})
 	})
 }
