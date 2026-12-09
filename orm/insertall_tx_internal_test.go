@@ -51,9 +51,9 @@ func TestInsertAllTransaction(t *testing.T) {
 			return fd.begins.Load()
 		}, 0},
 		{"several statements share one", func(t *testing.T) int64 {
-			// SQLite: about 256 values per statement, so 100 rows of 8 columns need 4
+			// SQLite: at most 999 values per statement, so 200 rows of 8 columns need 2
 			db, fd := open(dialect.SQLite())
-			must(t, For[benchUser](db).InsertAll(ctx, usersWithIDs(100)))
+			must(t, For[benchUser](db).InsertAll(ctx, usersWithIDs(200)))
 			return fd.begins.Load()
 		}, 1},
 		{"after hook rolls back with the insert", func(t *testing.T) int64 {

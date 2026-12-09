@@ -113,8 +113,36 @@ func toDB(f *meta.Field, v reflect.Value) (any, error) {
 		}
 		return string(b), nil
 	}
+	// The plain built-in types are boxed directly, keeping their type:
+	// reflect's Interface allocates even for a bool or a small int, which
+	// Go boxes for free. Named types (enums, Valuers) keep Interface.
+	switch v.Kind() {
+	case reflect.Bool:
+		if v.Type() == typBool {
+			return v.Bool(), nil
+		}
+	case reflect.Int:
+		if v.Type() == typInt {
+			return int(v.Int()), nil
+		}
+	case reflect.Int64:
+		if v.Type() == typInt64 {
+			return v.Int(), nil
+		}
+	case reflect.String:
+		if v.Type() == typString {
+			return v.String(), nil
+		}
+	}
 	return v.Interface(), nil
 }
+
+var (
+	typBool   = reflect.TypeFor[bool]()
+	typInt    = reflect.TypeFor[int]()
+	typInt64  = reflect.TypeFor[int64]()
+	typString = reflect.TypeFor[string]()
+)
 
 func setTime(v reflect.Value, t time.Time) {
 	if v.CanAddr() { // assign without boxing through reflect.ValueOf
@@ -488,7 +516,7 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 	defer db.touched(ctx, m.Table)
 	written := true // false when ON CONFLICT DO NOTHING skipped the row
 	if retPK && db.dialect.IDMode() == dialect.IDReturning {
-		ids, err := db.queryIDs(ctx, st, op{ActionInsert, m.Table})
+		ids, err := db.queryIDs(ctx, st, op{ActionInsert, m.Table}, 1)
 		if err != nil {
 			return err
 		}
@@ -531,16 +559,28 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 	return callHook(ctx, v, hookAfterInsert)
 }
 
-// queryIDs runs an INSERT ... RETURNING statement and reads the ids.
-func (db *DB) queryIDs(ctx context.Context, st dialect.Stmt, o op) ([]any, error) {
+// queryIDs runs an INSERT ... RETURNING statement and reads the ids, about
+// n of them (fewer when ON CONFLICT DO NOTHING skips rows).
+func (db *DB) queryIDs(ctx context.Context, st dialect.Stmt, o op, n int) ([]any, error) {
 	ctx, cancel := db.stmtCtx(ctx)
 	defer cancel()
 	rows, err := db.queryStmt(ctx, st, o)
 	if err != nil {
 		return nil, err
 	}
-	var ids []any
-	if err := scanInto(ctx, rows, &ids); err != nil {
+	defer rows.Close()
+	ids := make([]any, 0, n)
+	for rows.Next() {
+		var id any
+		if err := rows.Scan(&id); err != nil {
+			return nil, db.wrap(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, db.wrap(err)
+	}
+	if err := rows.Close(); err != nil {
 		return nil, db.wrap(err)
 	}
 	return ids, nil
@@ -639,12 +679,12 @@ func (db *DB) canBulk(m *meta.Model, items []reflect.Value, o insertOpts) bool {
 func (db *DB) bulkLimits() (params, rows int) {
 	switch db.dialect.Kind() {
 	case dialect.KindSQLite:
-		// SQLite runs in-process, so there is no round trip to save; the
-		// gain comes from fewer statement executions. Large statements cost
-		// more to prepare than they save: ~256 parameters per statement
-		// measured fastest (1,000 rows: 5.4 ms vs 17 ms row by row and
-		// 37 ms as one statement).
-		return 256, 1 << 30
+		// SQLite runs in-process, so the gain comes from fewer statement
+		// executions, and larger statements measured faster (modernc.org/
+		// sqlite, 8 columns: 100 rows 201 µs vs 239 µs at 256 parameters,
+		// 1,000 rows 1.93 ms vs 2.16 ms). 999 is the lowest limit any
+		// SQLite build has, so it is safe with every driver.
+		return 999, 1 << 30
 	case dialect.KindMSSQL:
 		return 2099, 1000
 	}
@@ -719,7 +759,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 				return err
 			}
 		default:
-			ids, err := db.queryIDs(ctx, st, op{ActionInsert, m.Table})
+			ids, err := db.queryIDs(ctx, st, op{ActionInsert, m.Table}, len(part))
 			if err != nil {
 				return err
 			}
