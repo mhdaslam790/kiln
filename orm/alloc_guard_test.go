@@ -42,19 +42,20 @@ func TestAllocGuard(t *testing.T) {
 		{"FindByID", 19, func() { _, _ = users1.FindByID(ctx, 1) }},
 		{"FindAll100", 319, func() { _, _ = users100.FindAll(ctx, q.Eq("age", 3)) }},
 		{"Count", 18, func() { _, _ = users1.Count(ctx, q.Eq("age", 3)) }},
-		{"Insert", 26, func() { x := benchUser{Name: "n"}; _ = users1.Insert(ctx, &x) }},
-		{"Update", 13, func() { _ = users1.Update(ctx, &u) }},
-		{"UpdateFields", 11, func() { _ = users1.Update(ctx, &u, "Age") }},
+		{"Insert", 21, func() { x := benchUser{Name: "n"}; _ = users1.Insert(ctx, &x) }},
+		{"Update", 11, func() { _ = users1.Update(ctx, &u) }},
+		{"UpdateFields", 10, func() { _ = users1.Update(ctx, &u, "Age") }},
 		{"UpdateAny", 11, func() { _, _ = users1.UpdateAny(ctx, q.Eq("age", 3), q.Set("age", 4)) }},
 		{"HardDelete", 6, func() { _ = users1.HardDelete(ctx, &u) }},
 		{"Transaction", 9, func() { _ = db1.Transaction(ctx, func(context.Context) error { return nil }) }},
 		// Batch limits allow 1%: database/sql pool bookkeeping moves the
-		// count by ±2, while a per-record cost would add 100 or more.
-		{"InsertAll100", 640, func() { _ = users1.InsertAll(ctx, make100()) }},
+		// count by ±2, while a per-record cost would add 100 or more. A
+		// failed InsertAll stops early, so an error fails the test.
+		{"InsertAll100", 530, func() { must(t, users1.InsertAll(ctx, make100())) }},
 		// With a plugin installed, each hook costs at most one allocation
 		// per call (not per record).
 		{"Plugin/FindByID", 20, func() { _, _ = pusers.FindByID(ctx, 1) }},
-		{"Plugin/InsertAll100", 640, func() { _ = pusers.InsertAll(ctx, make100()) }},
+		{"Plugin/InsertAll100", 531, func() { must(t, pusers.InsertAll(ctx, make100())) }},
 	} {
 		// The count is process-wide, so a GC emptying a sync.Pool or a
 		// database/sql background goroutine can add to one measurement

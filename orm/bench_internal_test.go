@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -48,7 +49,8 @@ func (c *fakeConn) CheckNamedValue(*driver.NamedValue) error  { return nil }
 
 func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if strings.Contains(query, "RETURNING") || strings.Contains(query, "OUTPUT") {
-		return &fakeRows{cols: []string{"id"}, n: 1, id: true}, nil
+		// One id per inserted row, as a real multi-row INSERT returns.
+		return &fakeRows{cols: []string{"id"}, n: strings.Count(query, "), (") + 1, id: true}, nil
 	}
 	n := c.d.rows
 	if strings.Contains(query, "LIMIT 1") || strings.Contains(query, "TOP 1") {
@@ -242,6 +244,67 @@ func BenchmarkUpdate(b *testing.B) {
 				u.Name, u.Email, u.Age, u.Bio, u.Active, benchTime, u.ID)
 			if err != nil {
 				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkInsertAll100VsRaw(b *testing.B) {
+	ctx := context.Background()
+	make100 := func(buf []benchUser) {
+		for i := range buf {
+			buf[i] = benchUser{Name: "Ada", Email: "ada@example.com", Age: i, Active: true}
+		}
+	}
+	b.Run("kiln", func(b *testing.B) {
+		db, _ := fakeDB(b, 1)
+		users := For[benchUser](db)
+		buf := make([]benchUser, 100)
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			make100(buf)
+			if err := users.InsertAll(ctx, buf); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("raw", func(b *testing.B) {
+		_, sqldb := fakeDB(b, 1)
+		buf := make([]benchUser, 100)
+		var q strings.Builder
+		q.WriteString(`INSERT INTO "bench_users" ("name", "email", "age", "bio", "active", "created_at", "updated_at") VALUES `)
+		for r := 0; r < 100; r++ {
+			if r > 0 {
+				q.WriteString(", ")
+			}
+			n := r * 7
+			fmt.Fprintf(&q, "($%d, $%d, $%d, $%d, $%d, $%d, $%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7)
+		}
+		q.WriteString(` RETURNING "id"`)
+		sqlText := q.String()
+		args := make([]any, 0, 700)
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			make100(buf)
+			args = args[:0]
+			for j := range buf {
+				u := &buf[j]
+				u.CreatedAt, u.UpdatedAt = benchTime, benchTime
+				args = append(args, u.Name, u.Email, u.Age, u.Bio, u.Active, u.CreatedAt, u.UpdatedAt)
+			}
+			rows, err := sqldb.QueryContext(ctx, sqlText, args...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			j := 0
+			for rows.Next() {
+				if err := rows.Scan(&buf[j].ID); err != nil {
+					b.Fatal(err)
+				}
+				j++
+			}
+			if err := rows.Close(); err != nil || j != 100 {
+				b.Fatal(err, j)
 			}
 		}
 	})
