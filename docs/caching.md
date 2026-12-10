@@ -118,7 +118,10 @@ else changes, and results are never cached.
 - It is used on the pool only. Inside transactions and `WithConn` blocks, statements run
   as usual.
 - Raw SQL containing `;` is never prepared.
-- If a statement fails after a schema change, it is dropped and prepared again next time.
+- After a schema change that alters a statement's result columns (PostgreSQL rejects it:
+  `cached plan must not change result type`), kiln drops the statement and runs the SQL
+  unprepared, so the call still succeeds. Other errors that may come from a stale statement
+  also drop it, and the next call prepares it again.
 - Each connection keeps its own copy of a statement, so keep the size modest. MySQL limits
   prepared statements server-wide (`max_prepared_stmt_count`).
 - PostgreSQL's `pgx` driver already caches statements itself, so expect little gain there.
