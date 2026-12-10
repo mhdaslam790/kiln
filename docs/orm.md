@@ -343,7 +343,7 @@ s.CreateTable("user_roles", func(t *schema.Table) {
 ```go
 err := db.Transaction(ctx, func(ctx context.Context) error {
 	if err := users.Insert(ctx, &u); err != nil {
-		return err // any error rolls back (a panic does too)
+		return err // any error rolls back (a panic or t.Fatal does too)
 	}
 	// Nested: a SAVEPOINT; only this block rolls back if it fails.
 	_ = db.Transaction(ctx, func(ctx context.Context) error { ... })
@@ -355,6 +355,10 @@ u, err := users.Find(ctx, q.Eq("id", 1), q.ForUpdate()) // SELECT ... FOR UPDATE
 ```
 
 Always use the `ctx` passed into `fn`. That ctx carries the transaction.
+
+Return the errors you get inside `fn`. On PostgreSQL a failed statement aborts the whole
+transaction, so committing after it fails anyway. MySQL/MariaDB and SQLite undo only the
+failed statement: if you ignore its error and return `nil`, the other writes are committed.
 
 When a callback doesn't fit, for example a transaction that a test helper rolls back later,
 use `Begin`. You call `Commit` or `Rollback` yourself:
