@@ -152,8 +152,12 @@ func (db *DB) cachedPool(c conn, query string) *sql.DB {
 	return pool
 }
 
+// shouldEvict reports an error that may mean the statement itself is bad.
+// A statement stopped by the server's time limit (WithQueryTimeout on
+// MySQL/MariaDB) is fine: dropping it would only make the next call
+// prepare it again, adding work exactly when the database is slow.
 func (db *DB) shouldEvict(err error) bool {
-	return err != nil && db.dialect.Classify(err) == dialect.ErrOther
+	return err != nil && db.dialect.Classify(err) == dialect.ErrOther && !statementTimeout(err)
 }
 
 // staleStmt reports an error saying a prepared statement no longer matches
@@ -166,6 +170,9 @@ func staleStmt(err error) bool {
 }
 
 func (db *DB) query(ctx context.Context, c conn, s dialect.Stmt) (*sql.Rows, error) {
+	if db.serverLimit != "" {
+		s.SQL = db.limitSQL(s.SQL)
+	}
 	if len(db.guards) != 0 {
 		return db.guardedQuery(ctx, c, s)
 	}
@@ -173,6 +180,9 @@ func (db *DB) query(ctx context.Context, c conn, s dialect.Stmt) (*sql.Rows, err
 }
 
 func (db *DB) exec(ctx context.Context, c conn, s dialect.Stmt) (sql.Result, error) {
+	if db.serverLimit != "" {
+		s.SQL = db.limitSQL(s.SQL)
+	}
 	if len(db.guards) != 0 {
 		return db.guardedExec(ctx, c, s)
 	}

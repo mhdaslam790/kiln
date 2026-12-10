@@ -34,8 +34,9 @@ type benchUser struct {
 var benchCols = []string{"id", "name", "email", "age", "bio", "active", "created_at", "updated_at"}
 
 type fakeDriver struct {
-	rows   int
-	begins atomic.Int64 // transactions started
+	rows      int
+	begins    atomic.Int64 // transactions started
+	commitErr error        // returned by every Commit
 }
 
 func (d *fakeDriver) Open(string) (driver.Conn, error) { return &fakeConn{d: d}, nil }
@@ -44,7 +45,7 @@ type fakeConn struct{ d *fakeDriver }
 
 func (c *fakeConn) Prepare(query string) (driver.Stmt, error) { return &fakeStmt{c: c, q: query}, nil }
 func (c *fakeConn) Close() error                              { return nil }
-func (c *fakeConn) Begin() (driver.Tx, error)                 { c.d.begins.Add(1); return fakeTx{}, nil }
+func (c *fakeConn) Begin() (driver.Tx, error)                 { return c.d.begin() }
 func (c *fakeConn) CheckNamedValue(*driver.NamedValue) error  { return nil }
 
 func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
@@ -62,6 +63,19 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.Name
 func (c *fakeConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
 	return driver.RowsAffected(1), nil
 }
+
+func (d *fakeDriver) begin() (driver.Tx, error) {
+	d.begins.Add(1)
+	if d.commitErr != nil {
+		return failingTx{d.commitErr}, nil
+	}
+	return fakeTx{}, nil // empty: no allocation, which the alloc guard counts
+}
+
+type failingTx struct{ commitErr error }
+
+func (t failingTx) Commit() error { return t.commitErr }
+func (failingTx) Rollback() error { return nil }
 
 type fakeTx struct{}
 

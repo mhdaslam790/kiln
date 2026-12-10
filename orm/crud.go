@@ -278,6 +278,7 @@ func (db *DB) selectModels(ctx context.Context, m *meta.Model, qq q.Query) (refl
 		return reflect.Value{}, err
 	}
 	items, err := scanAll(ctx, rows, m)
+	err = db.wrapStream(err)
 	if len(db.readPlugins) != 0 && err == nil && items.Len() > 0 {
 		err = db.afterRead(ctx, m, items)
 	}
@@ -348,7 +349,7 @@ func (db *DB) count(ctx context.Context, qq q.Query) (int64, error) {
 	}
 	var n int64
 	if err := scanInto(ctx, rows, &n); err != nil {
-		return 0, err
+		return 0, db.wrapStream(err)
 	}
 	return n, nil
 }
@@ -370,7 +371,7 @@ func (db *DB) Select(ctx context.Context, dst any, qq q.Query) error {
 	if err != nil {
 		return err
 	}
-	return scanInto(ctx, rows, dst)
+	return db.wrapStream(scanInto(ctx, rows, dst))
 }
 
 // Query runs raw SQL ('?' placeholders) and scans into dst like Select.
@@ -515,6 +516,7 @@ func (db *DB) Insert(ctx context.Context, rec any, opts ...InsertOption) error {
 }
 
 func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o insertOpts) error {
+	db.remember(ctx, m, v)
 	if err := callHook(ctx, v, hookBeforeInsert); err != nil {
 		return err
 	}
@@ -721,6 +723,7 @@ func (db *DB) bulkLimits() (params, rows int) {
 func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Value, o insertOpts) error {
 	w := db.newWriteInfo(ActionInsert, m) // nil without write plugins
 	for _, v := range items {
+		db.remember(ctx, m, v)
 		if err := callHook(ctx, v, hookBeforeInsert); err != nil {
 			return err
 		}
@@ -840,6 +843,7 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 	if err != nil {
 		return err
 	}
+	db.remember(ctx, m, v)
 	if err := callHook(ctx, v, hookBeforeUpdate); err != nil {
 		return err
 	}
@@ -995,6 +999,7 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 		if err != nil {
 			return err
 		}
+		db.remember(ctx, m, v)
 		if err := callHook(ctx, v, hookBeforeDelete); err != nil {
 			return err
 		}
