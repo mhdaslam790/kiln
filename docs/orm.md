@@ -372,6 +372,13 @@ err = tx.Commit()                    // or tx.Rollback()
 `Begin` inside a transaction returns `orm.ErrNestedBegin`; use `Transaction` there to get a
 savepoint.
 
+**Structs after a rollback.** Writes fill in fields of your structs: the new primary key,
+`created_at` / `updated_at` / `deleted_at` and the lock version. When a transaction or savepoint
+rolls back, kiln restores those fields to their values before the write, so the struct matches
+the database again: no id that no row has, and no version the row never reached. Your other
+fields keep whatever you set. If a `COMMIT` fails without saying the transaction rolled back
+(the connection was lost), whether it committed is unknown, so the values are kept.
+
 **Retrying deadlocks and serialization failures.** Under load, databases abort some
 transactions on purpose (deadlocks, `SERIALIZABLE` conflicts, MySQL lock wait timeouts, a
 busy SQLite file) and expect you to run them again. `WithRetry` does that:
@@ -384,6 +391,8 @@ err := db.Transaction(ctx, func(ctx context.Context) error { ... }) // up to 3 m
 
 - The **whole** function runs again in a new transaction, never one statement inside it, so
   keep side effects (sending email, calling other services) outside the function.
+- Structs declared outside the function are safe to reuse: the failed attempt's ids,
+  timestamps and versions are rolled back with it (see above).
 - Waits 10ms, 20ms, 40ms ... with jitter, at most 1s; stops early when `ctx` is done.
 - Only those errors are retried. Your own errors, constraint errors and `ErrStale` come back
   at once. Nested transactions, `db.Begin` and single statements are not retried.
@@ -506,3 +515,18 @@ each statement at most `d`, including reading its rows:
   goes back to the pool;
 - raw SQL through `db.Query` / `db.Exec` is covered too. Without the option nothing changes
   and nothing is allocated.
+
+**MySQL / MariaDB.** When a `ctx` ends, the MySQL driver drops the connection but doesn't stop
+the statement on the server. The statement runs on, so a write you were told timed out can
+still commit. To stop it, kiln also gives the server the limit, and waits a little longer
+than `d` (up to 1s more) so the server answers first:
+
+- **MariaDB** stops any statement (`SET STATEMENT max_statement_time`), so a timed-out write
+  is rolled back.
+- **MySQL** stops only `SELECT`s (`MAX_EXECUTION_TIME`); it has no limit for writes. A
+  timed-out `INSERT`/`UPDATE`/`DELETE` may still commit, so check before retrying it, or
+  make it safe to repeat.
+- **Your own `ctx`** ending earlier than `d` (a request deadline, a cancel) isn't seen by the
+  server on either: the statement runs on until the server limit `d`.
+
+PostgreSQL and SQL Server cancel the statement on the server whenever `ctx` ends.

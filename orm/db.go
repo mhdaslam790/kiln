@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +136,13 @@ func UsePrimary(ctx context.Context) context.Context {
 // applies it to each batch. Starting a transaction is never limited: the
 // transaction lives as long as your function. A timed-out statement
 // returns an error matching context.DeadlineExceeded.
+//
+// The MySQL driver does not stop a statement on the server when its ctx
+// ends: it only drops the connection, and the statement runs on (a write
+// still commits). So on MySQL/MariaDB the server is given the limit too,
+// and the client waits a little longer (d, at most 1s, more) for its
+// answer: MariaDB stops any statement (max_statement_time), MySQL only
+// SELECTs (MAX_EXECUTION_TIME; it has no limit for writes).
 func WithQueryTimeout(d time.Duration) Option { return func(db *DB) { db.timeout = d } }
 
 // noCancel is returned by stmtCtx when no timeout applies (no allocation).
@@ -143,13 +152,49 @@ var noCancel context.CancelFunc = func() {}
 // timeout, unless there is none or ctx already ends sooner. Always call
 // the cancel function once the statement and its rows are done.
 func (db *DB) stmtCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	if db.timeout <= 0 {
+	d := db.timeout
+	if d <= 0 {
 		return ctx, noCancel
 	}
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= db.timeout {
+	if db.serverLimit != "" {
+		d += min(d, time.Second) // let the server's own limit answer first
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= d {
 		return ctx, noCancel
 	}
-	return context.WithTimeout(ctx, db.timeout)
+	return context.WithTimeout(ctx, d)
+}
+
+// limitSQL adds the server-side statement limit (MySQL/MariaDB with
+// WithQueryTimeout) to query. MariaDB runs the /*M! comment and ignores the
+// /*+ hint; MySQL does the reverse.
+func (db *DB) limitSQL(query string) string {
+	if db.serverLimit == "" || strings.Contains(query, ";") {
+		return query
+	}
+	trimmed := strings.TrimLeft(query, " \t\r\n")
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:6], "SELECT") && isSpace(trimmed[6]) {
+		return db.serverLimit + trimmed[:6] + db.serverHint + trimmed[6:]
+	}
+	return db.serverLimit + query
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+// wrapStream maps an error met while reading rows: the server's statement
+// limit can stop a SELECT after its first rows were sent.
+func (db *DB) wrapStream(err error) error {
+	if err != nil && db.serverLimit != "" && statementTimeout(err) {
+		return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	return err
+}
+
+// statementTimeout reports MariaDB's and MySQL's "statement stopped by its
+// time limit" errors (1969, 3024).
+func statementTimeout(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "Error 1969") || strings.Contains(m, "Error 3024")
 }
 
 // WithRetry runs a top-level Transaction again, up to n more times, when
@@ -197,6 +242,8 @@ type DB struct {
 	replicas          []*sql.DB
 	rr                atomic.Uint64
 	timeout           time.Duration // per statement; 0 = none (WithQueryTimeout)
+	serverLimit       string        // MySQL/MariaDB: statement prefix enforcing timeout on the server
+	serverHint        string        // MySQL: hint after SELECT enforcing timeout on the server
 	cache             *resultCache  // nil unless WithCache
 	stmts             *stmtCache    // nil unless WithStmtCache
 	retries           int           // WithRetry
@@ -207,6 +254,11 @@ func Open(db *sql.DB, d dialect.Dialect, opts ...Option) *DB {
 	o := &DB{sql: db, dialect: d, now: func() time.Time { return time.Now().UTC() }}
 	for _, opt := range opts {
 		opt(o)
+	}
+	if o.timeout > 0 && d.Kind() == dialect.KindMySQL {
+		secs := strconv.FormatFloat(o.timeout.Seconds(), 'f', -1, 64)
+		o.serverLimit = "/*M!100100 SET STATEMENT max_statement_time=" + secs + " FOR */ "
+		o.serverHint = " /*+ MAX_EXECUTION_TIME(" + strconv.FormatInt(max(o.timeout.Milliseconds(), 1), 10) + ") */"
 	}
 	return o
 }
@@ -256,6 +308,7 @@ type txState struct {
 	mu      sync.Mutex
 	touched map[string]bool // tables written, invalidated in the cache on commit
 	wrote   atomic.Bool     // a write ran (route plugins are told again on commit)
+	undo    []undoField     // struct fields to restore on rollback (tx_undo.go)
 }
 
 func (db *DB) txFrom(ctx context.Context) *txState {
@@ -362,11 +415,13 @@ func (db *DB) runTx(ctx context.Context, opts *sql.TxOptions, fn func(ctx contex
 		// transaction would keep its connection and locks for good.
 		if !returned {
 			_ = st.tx.Rollback()
+			st.revert(0)
 		}
 	}()
 	err = fn(tctx)
 	returned = true
 	if err != nil {
+		st.revert(0)
 		if rbErr := st.tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			return errors.Join(err, rbErr)
 		}
@@ -413,6 +468,11 @@ func (db *DB) begin(ctx context.Context, opts *sql.TxOptions) (*txState, context
 // cache rows that might still be rolled back.
 func (db *DB) commit(ctx context.Context, st *txState) error {
 	err := st.tx.Commit()
+	if err != nil && db.commitRolledBack(err) {
+		st.revert(0)
+	} else {
+		st.forget() // committed, or unknown (a lost connection): keep the values
+	}
 	if err == nil && db.cache != nil {
 		_ = db.cache.bump(ctx, st.touchedTables())
 	}
@@ -465,14 +525,22 @@ func (t *Tx) Commit() error { return t.db.commit(t.parent, t.st) }
 
 // Rollback discards the transaction. It returns sql.ErrTxDone if the
 // transaction was already committed or rolled back.
-func (t *Tx) Rollback() error { return t.st.tx.Rollback() }
+func (t *Tx) Rollback() error {
+	err := t.st.tx.Rollback()
+	if err == nil {
+		t.st.revert(0)
+	}
+	return err
+}
 
 func (db *DB) savepoint(ctx context.Context, st *txState, fn func(ctx context.Context) error) (err error) {
 	name := fmt.Sprintf("orm_sp_%d", db.spSeq.Add(1))
 	if _, err := st.tx.ExecContext(ctx, db.dialect.Savepoint(name)); err != nil {
 		return err
 	}
+	mark := st.undoMark()
 	rollback := func() error {
+		st.revert(mark)
 		_, e := st.tx.ExecContext(ctx, db.dialect.RollbackTo(name))
 		return e
 	}
@@ -513,7 +581,7 @@ func (db *DB) wrap(err error) error {
 	if k := db.dialect.Classify(err); k != dialect.ErrOther {
 		return &ConstraintError{Kind: k, Err: err}
 	}
-	return err
+	return db.wrapStream(err)
 }
 
 // reader picks the connection for a read-only statement.
@@ -545,7 +613,8 @@ func (db *DB) queryRead(ctx context.Context, s dialect.Stmt, qq *q.Query, a Acti
 		}
 	}
 	if co, tables, ok := db.cachedRead(ctx, qq); ok {
-		return db.queryCached(ctx, s, co, tables, o)
+		rows, err := db.queryCached(ctx, s, co, tables, o)
+		return rows, db.wrapStream(err) // rows are read into the cache here
 	}
 	return db.queryReadDirect(ctx, s, o)
 }

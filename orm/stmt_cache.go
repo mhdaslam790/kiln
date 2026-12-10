@@ -166,6 +166,9 @@ func staleStmt(err error) bool {
 }
 
 func (db *DB) query(ctx context.Context, c conn, s dialect.Stmt) (*sql.Rows, error) {
+	if db.serverLimit != "" {
+		s.SQL = db.limitSQL(s.SQL)
+	}
 	if len(db.guards) != 0 {
 		return db.guardedQuery(ctx, c, s)
 	}
@@ -173,6 +176,9 @@ func (db *DB) query(ctx context.Context, c conn, s dialect.Stmt) (*sql.Rows, err
 }
 
 func (db *DB) exec(ctx context.Context, c conn, s dialect.Stmt) (sql.Result, error) {
+	if db.serverLimit != "" {
+		s.SQL = db.limitSQL(s.SQL)
+	}
 	if len(db.guards) != 0 {
 		return db.guardedExec(ctx, c, s)
 	}
