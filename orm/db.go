@@ -335,19 +335,25 @@ func backoff(ctx context.Context, i int) bool {
 }
 
 // runTx runs fn in one new transaction: commit on nil, roll back on an
-// error or panic.
+// error, a panic or runtime.Goexit.
 func (db *DB) runTx(ctx context.Context, opts *sql.TxOptions, fn func(ctx context.Context) error) (err error) {
 	st, tctx, err := db.begin(ctx, opts)
 	if err != nil {
 		return err
 	}
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
+		// fn panicked (the panic goes on after this) or called
+		// runtime.Goexit, as t.Fatal does in a test: neither recovers a
+		// value, so test for "fn did not return". Left open, the
+		// transaction would keep its connection and locks for good.
+		if !returned {
 			_ = st.tx.Rollback()
-			panic(p)
 		}
 	}()
-	if err = fn(tctx); err != nil {
+	err = fn(tctx)
+	returned = true
+	if err != nil {
 		if rbErr := st.tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			return errors.Join(err, rbErr)
 		}
@@ -457,13 +463,15 @@ func (db *DB) savepoint(ctx context.Context, st *txState, fn func(ctx context.Co
 		_, e := st.tx.ExecContext(ctx, db.dialect.RollbackTo(name))
 		return e
 	}
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
+		if !returned { // a panic or runtime.Goexit, as in runTx
 			_ = rollback()
-			panic(p)
 		}
 	}()
-	if err = fn(ctx); err != nil {
+	err = fn(ctx)
+	returned = true
+	if err != nil {
 		if rbErr := rollback(); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
