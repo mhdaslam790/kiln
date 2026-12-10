@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,21 @@ func CacheTTL(d time.Duration) CacheOption {
 	}
 }
 
+// CacheReplicaLag sets how long after a write cached reads of the written
+// tables are refilled from the primary instead of a replica (default 5s;
+// d <= 0 keeps it). Only matters with WithReplicas: a refill from a replica
+// that has not yet received the write would store the old rows under the
+// new version and serve them until the entry expires. Set it above your
+// worst replica lag. Write times come from the writing process's clock, so
+// keep clocks in sync when several processes share a store.
+func CacheReplicaLag(d time.Duration) CacheOption {
+	return func(c *resultCache) {
+		if d > 0 {
+			c.lag = d
+		}
+	}
+}
+
 // CachePrefix namespaces every key (default "kiln:"), so several
 // applications or databases can share one Redis.
 func CachePrefix(p string) CacheOption { return func(c *resultCache) { c.prefix = p } }
@@ -64,7 +80,7 @@ func CacheOnError(fn func(ctx context.Context, err error)) CacheOption {
 // the TTL.
 func WithCache(opts ...CacheOption) Option {
 	return func(db *DB) {
-		c := &resultCache{ttl: time.Minute, prefix: "kiln:"}
+		c := &resultCache{ttl: time.Minute, lag: 5 * time.Second, prefix: "kiln:"}
 		for _, o := range opts {
 			o(c)
 		}
@@ -126,6 +142,7 @@ func (db *DB) CacheEnabled() bool { return db.cache != nil }
 type resultCache struct {
 	store   cache.Store
 	ttl     time.Duration
+	lag     time.Duration // refill from the primary this long after a write
 	prefix  string
 	onError func(context.Context, error)
 	flight  flightGroup
@@ -141,8 +158,26 @@ var (
 )
 
 // newToken is unique across processes (random seed) and calls (time + seq).
+// The time also tells readers how recent the write was (see recent).
 func newToken() string {
 	return fmt.Sprintf("%s.%x.%x", tokenSeed, time.Now().UnixNano(), tokenSeq.Add(1))
+}
+
+// recent reports whether any token was made less than c.lag ago, or cannot
+// be read (then a replica might lag, so assume it does).
+func (c *resultCache) recent(vers []string) bool {
+	cutoff := time.Now().Add(-c.lag).UnixNano()
+	for _, v := range vers {
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			return true
+		}
+		ns, err := strconv.ParseInt(parts[1], 16, 64)
+		if err != nil || ns > cutoff {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *resultCache) fail(ctx context.Context, err error) {
@@ -294,8 +329,14 @@ func (db *DB) queryCached(ctx context.Context, s dialect.Stmt, co *cachedOpts, t
 		}
 	}
 
+	// A replica may not have the latest write yet; its rows would be stored
+	// under the new version and served until the entry expires.
+	fill := ctx
+	if len(db.replicas) != 0 && c.recent(vers) {
+		fill = UsePrimary(ctx)
+	}
 	res, err := c.flight.do(key+"\x00"+strings.Join(vers, ","), func() (*cachedResult, error) {
-		rows, err := db.queryReadDirect(ctx, s, o)
+		rows, err := db.queryReadDirect(fill, s, o)
 		if err != nil {
 			return nil, err
 		}

@@ -38,3 +38,29 @@ func TestCommitFailureRestoresStructs(t *testing.T) {
 		sqldb.Close()
 	}
 }
+
+// The cache is invalidated after a failed COMMIT unless the transaction
+// certainly rolled back: after a lost connection it may have committed.
+func TestCommitFailureInvalidatesCache(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		err        error
+		invalidate bool
+	}{
+		{errors.New("commit unexpectedly resulted in rollback"), false},
+		{errors.New("unexpected EOF"), true},
+	} {
+		sqldb := sql.OpenDB(fakeConnector{&fakeDriver{commitErr: tc.err}})
+		db := Open(sqldb, dialect.Postgres(), WithCache())
+		u := usersWithIDs(1)[0]
+		u.ID = 0
+		users := For[benchUser](db)
+		_ = db.Transaction(ctx, func(ctx context.Context) error { return users.Insert(ctx, &u) })
+		_, ok, err := db.cache.store.Get(ctx, db.cache.versionKey(users.m.Table))
+		must(t, err)
+		if ok != tc.invalidate {
+			t.Errorf("%v: invalidated = %v, want %v", tc.err, ok, tc.invalidate)
+		}
+		sqldb.Close()
+	}
+}

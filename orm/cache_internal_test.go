@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -87,5 +88,38 @@ func TestCacheTTLMustExpire(t *testing.T) {
 	WithCache(CacheTTL(5 * time.Second))(db2)
 	if db2.cache.ttl != 5*time.Second {
 		t.Fatalf("ttl %v", db2.cache.ttl)
+	}
+}
+
+func TestCacheReplicaLag(t *testing.T) {
+	c := &resultCache{}
+	CacheReplicaLag(0)(c)
+	if c.lag != 0 {
+		t.Fatalf("CacheReplicaLag(0) set lag %v", c.lag)
+	}
+	db, _ := fakeDB(t, 1)
+	WithCache()(db)
+	if db.cache.lag != 5*time.Second {
+		t.Fatalf("default lag %v", db.cache.lag)
+	}
+	WithCache(CacheReplicaLag(time.Second))(db)
+	c = db.cache
+	if c.lag != time.Second {
+		t.Fatalf("lag %v", c.lag)
+	}
+
+	old := fmt.Sprintf("seed.%x.1", time.Now().Add(-time.Minute).UnixNano())
+	for _, tc := range []struct {
+		vers []string
+		want bool
+	}{
+		{[]string{old}, false},
+		{[]string{old, newToken()}, true}, // any table written recently
+		{[]string{"garbled"}, true},       // unreadable: assume a replica may lag
+		{[]string{"seed.zz.1"}, true},
+	} {
+		if got := c.recent(tc.vers); got != tc.want {
+			t.Errorf("recent(%q) = %v, want %v", tc.vers, got, tc.want)
+		}
 	}
 }
