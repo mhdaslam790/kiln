@@ -10,13 +10,16 @@ import (
 	"github.com/mhdaslam790/kiln/orm"
 )
 
-// slowSQL returns a statement that runs for about two seconds.
+// slowSQL returns a statement that runs for about two seconds. On MySQL it
+// reads a row of users: MySQL ends a bare SELECT SLEEP(2) stopped by its
+// time limit with SLEEP returning 1 and no error, which a caller cannot
+// tell from success (users must hold a row).
 func slowSQL(k dialect.Kind) string {
 	switch k {
 	case dialect.KindPostgres:
 		return "SELECT 1 FROM pg_sleep(2)"
 	case dialect.KindMySQL:
-		return "SELECT SLEEP(2)"
+		return "SELECT COUNT(*) FROM users WHERE SLEEP(2) = 0"
 	case dialect.KindMSSQL:
 		return "WAITFOR DELAY '00:00:02'; SELECT 1"
 	default: // SQLite: a long recursive count, interrupted on cancel
@@ -30,6 +33,8 @@ func TestQueryTimeout(t *testing.T) {
 	}, func(t *testing.T, db *orm.DB) {
 		ctx := context.Background()
 		slow := slowSQL(db.Dialect().Kind())
+		users := orm.For[User](db)
+		must(t, users.Insert(ctx, &User{Name: "t", Email: "timeout@x.io"}))
 
 		start := time.Now()
 		var n int64
@@ -42,8 +47,6 @@ func TestQueryTimeout(t *testing.T) {
 		}
 
 		// The pool keeps working, and fast statements are unaffected.
-		users := orm.For[User](db)
-		must(t, users.Insert(ctx, &User{Name: "t", Email: "timeout@x.io"}))
 		if c, err := users.Count(ctx); err != nil || c != 1 {
 			t.Fatalf("Count after timeout = %d, %v", c, err)
 		}

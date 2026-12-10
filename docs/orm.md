@@ -525,7 +525,8 @@ than `d` (up to 1s more) so the server answers first:
   is rolled back.
 - **MySQL** stops only `SELECT`s (`MAX_EXECUTION_TIME`); it has no limit for writes. A
   timed-out `INSERT`/`UPDATE`/`DELETE` may still commit, so check before retrying it, or
-  make it safe to repeat.
+  make it safe to repeat. One MySQL quirk: a query that does nothing but call `SLEEP()`
+  (`SELECT SLEEP(5)`) isn't failed by the limit. `SLEEP` just returns 1 at `d`.
 - **Your own `ctx`** ending earlier than `d` (a request deadline, a cancel) isn't seen by the
   server on either: the statement runs on until the server limit `d`.
 
