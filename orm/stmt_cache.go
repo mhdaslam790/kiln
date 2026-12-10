@@ -152,8 +152,12 @@ func (db *DB) cachedPool(c conn, query string) *sql.DB {
 	return pool
 }
 
+// shouldEvict reports an error that may mean the statement itself is bad.
+// A statement stopped by the server's time limit (WithQueryTimeout on
+// MySQL/MariaDB) is fine: dropping it would only make the next call
+// prepare it again, adding work exactly when the database is slow.
 func (db *DB) shouldEvict(err error) bool {
-	return err != nil && db.dialect.Classify(err) == dialect.ErrOther
+	return err != nil && db.dialect.Classify(err) == dialect.ErrOther && !statementTimeout(err)
 }
 
 // staleStmt reports an error saying a prepared statement no longer matches

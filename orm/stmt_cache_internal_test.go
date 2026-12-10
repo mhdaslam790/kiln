@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+
+	"github.com/mhdaslam790/kiln/dialect"
 )
 
 // An evicted statement stays usable until the call that took it releases
@@ -47,5 +49,24 @@ func TestStaleStmt(t *testing.T) {
 		if got := staleStmt(errors.New(msg)); got != want {
 			t.Errorf("staleStmt(%q) = %v, want %v", msg, got, want)
 		}
+	}
+}
+
+// A statement stopped by the server's time limit is still valid, so it
+// stays cached; other unclassified errors drop it.
+func TestShouldEvictKeepsTimedOutStatements(t *testing.T) {
+	db := &DB{dialect: dialect.MySQL()}
+	for msg, want := range map[string]bool{
+		"Error 1969 (70100): Query execution was interrupted (max_statement_time exceeded)":              false,
+		"Error 3024 (HY000): Query execution was interrupted, maximum statement execution time exceeded": false,
+		"Error 1062 (23000): Duplicate entry '1' for key 'PRIMARY'":                                      false,
+		"Error 1146 (42S02): Table 'kiln.nope' doesn't exist":                                            true,
+	} {
+		if got := db.shouldEvict(errors.New(msg)); got != want {
+			t.Errorf("shouldEvict(%q) = %v, want %v", msg, got, want)
+		}
+	}
+	if db.shouldEvict(nil) {
+		t.Error("shouldEvict(nil) = true")
 	}
 }
