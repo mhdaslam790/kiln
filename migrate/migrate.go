@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -586,8 +587,17 @@ func (m *Migrator) locked(ctx context.Context, fn func() error) error {
 	} else if _, err := conn.ExecContext(ctx, lock); err != nil {
 		return fmt.Errorf("migrate: acquire lock: %w", err)
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), unlock) //nolint:errcheck
+	defer releaseLock(context.WithoutCancel(ctx), conn, unlock)
 	return fn()
+}
+
+// releaseLock runs unlock on conn. If that fails, the lock (held by the
+// session) must not go back to the pool with the connection: closing the
+// connection ends the session and so releases it.
+func releaseLock(ctx context.Context, conn *sql.Conn, unlock string) {
+	if _, err := conn.ExecContext(ctx, unlock); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }
 
 // SQLite has no lock functions: a row in a lock table is the lock. A lock

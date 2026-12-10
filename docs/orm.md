@@ -486,6 +486,15 @@ db.WithConn(ctx, func(ctx context.Context) error { // pin one connection (SET, t
 With replicas, reads go to replicas and writes go to the primary. Anything inside a
 transaction uses the primary.
 
+What you change on a `WithConn` connection (settings, `SET ROLE`, temporary tables, locks)
+must not reach the next request that gets it from the pool:
+
+- **PostgreSQL, MySQL/MariaDB:** kiln closes the connection when the block ends, instead of
+  returning it to the pool. The next caller opens a fresh one, so keep `WithConn` off hot paths.
+- **SQL Server:** the driver resets the session before the connection is reused.
+- **SQLite:** the connection is kept, because closing it would lose an in-memory database
+  and PRAGMAs set at startup. Undo what you change before the block returns.
+
 **Query timeout.** One stuck query (a lock wait, a missing index) holds a connection until it
 finishes; enough of them exhaust the pool and the whole app stops. `WithQueryTimeout(d)` gives
 each statement at most `d`, including reading its rows:

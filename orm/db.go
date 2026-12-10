@@ -16,6 +16,7 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -282,6 +283,13 @@ func (db *DB) conn(ctx context.Context) conn {
 // WithConn pins one pooled connection for every call made with the ctx
 // passed to fn (including transactions started inside it). Use it for
 // session state: SET statements, temporary tables, PRAGMAs, locks.
+//
+// That state must not reach whoever uses the connection next, so on
+// PostgreSQL and MySQL/MariaDB the connection is closed afterwards instead
+// of going back to the pool (their drivers do not reset sessions). SQL
+// Server's driver resets the session itself. SQLite keeps the connection:
+// closing it would lose an in-memory database and PRAGMAs set at startup,
+// so undo what you change there.
 func (db *DB) WithConn(ctx context.Context, fn func(ctx context.Context) error) error {
 	if db.pinned(ctx) != nil || db.txFrom(ctx) != nil {
 		return fn(ctx)
@@ -291,6 +299,11 @@ func (db *DB) WithConn(ctx context.Context, fn func(ctx context.Context) error) 
 		return err
 	}
 	defer c.Close()
+	if k := db.dialect.Kind(); k == dialect.KindPostgres || k == dialect.KindMySQL {
+		// Runs on a panic or runtime.Goexit too. Returning ErrBadConn
+		// from Raw makes database/sql close the connection.
+		defer c.Raw(func(any) error { return driver.ErrBadConn }) //nolint:errcheck
+	}
 	return fn(context.WithValue(ctx, connKey{db}, c))
 }
 
