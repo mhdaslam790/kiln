@@ -473,7 +473,10 @@ func (db *DB) commit(ctx context.Context, st *txState) error {
 	} else {
 		st.forget() // committed, or unknown (a lost connection): keep the values
 	}
-	if err == nil && db.cache != nil {
+	// Invalidate unless the transaction certainly rolled back: after a
+	// lost connection it may have committed, and a needless invalidation
+	// only costs a refill.
+	if db.cache != nil && (err == nil || !db.commitRolledBack(err)) {
 		_ = db.cache.bump(ctx, st.touchedTables())
 	}
 	// Route plugins were told at each write; tell them again now, as the

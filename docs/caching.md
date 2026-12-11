@@ -82,7 +82,14 @@ covers `Insert`, `InsertAll`, `Update`, `Save`, `Delete`, `Restore`, `UpdateAny`
 
 - **Transactions:** reads inside `db.Transaction` always go to the database. Writes
   invalidate only **after commit**, so other requests never cache rows that might still
-  be rolled back. A rollback invalidates nothing.
+  be rolled back. A rollback invalidates nothing. If `COMMIT` fails because the
+  connection was lost, kiln can't know whether it committed, so it invalidates anyway.
+- **Read replicas** (`WithReplicas`): for 5 seconds after a write, cached reads of that
+  table refill from the **primary**. A replica that hasn't received the write yet would
+  otherwise put the old rows in the cache, where they'd stay until the TTL ran out, long
+  after the replica caught up. Later refills use replicas as usual. If your replicas can lag
+  more than that, raise it: `orm.CacheReplicaLag(30*time.Second)`. Write times come from
+  the clock of the app instance that wrote, so with Redis keep instance clocks in sync.
 - **Writes the ORM can't see:** raw `db.Exec`, other services and manual SQL. Call
   `db.InvalidateTables(ctx, "users")`, or rely on the TTL.
 - **Raw SQL reads** are cached only when you name their tables:
