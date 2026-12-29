@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -132,6 +133,17 @@ func (db *DB) InvalidateTables(ctx context.Context, tables ...string) error {
 
 // CacheEnabled reports whether the DB was opened with WithCache.
 func (db *DB) CacheEnabled() bool { return db.cache != nil }
+
+// CacheSpace returns the result cache's store and key prefix (nil and ""
+// without WithCache). Keys say nothing about which database a query ran
+// on, so two DBs with the same store and prefix would serve each other's
+// cached rows; kilnshard uses this to refuse such shards.
+func (db *DB) CacheSpace() (cache.Store, string) {
+	if db.cache == nil {
+		return nil, ""
+	}
+	return db.cache.store, db.cache.prefix
+}
 
 // ---- write side: table versions ---------------------------------------------
 
@@ -363,9 +375,19 @@ func (db *DB) queryCached(ctx context.Context, s dialect.Stmt, co *cachedOpts, t
 }
 
 // key identifies a query: dialect, SQL, arguments and the tables it reads.
+// Every part is written with its length first, so no choice of strings can
+// make two different queries hash the same input (a separator inside a
+// string argument would otherwise shift what follows it).
 func (c *resultCache) key(kind dialect.Kind, s dialect.Stmt, tables []string) (string, error) {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00", kind, s.SQL)
+	field := func(v string) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(v)))
+		h.Write(n[:])
+		io.WriteString(h, v)
+	}
+	field(string(kind))
+	field(s.SQL)
 	for _, a := range s.Args {
 		if v, ok := a.(driver.Valuer); ok {
 			x, err := v.Value()
@@ -384,10 +406,11 @@ func (c *resultCache) key(kind dialect.Kind, s dialect.Stmt, tables []string) (s
 				return "", fmt.Errorf("uncacheable argument %T", a)
 			}
 		}
-		fmt.Fprintf(h, "%T\x00%v\x01", a, a)
+		field(fmt.Sprintf("%T", a))
+		field(fmt.Sprintf("%v", a))
 	}
 	for _, t := range tables {
-		fmt.Fprintf(h, "%s\x02", t)
+		field(t)
 	}
 	return c.prefix + "q:" + hex.EncodeToString(h.Sum(nil)), nil
 }

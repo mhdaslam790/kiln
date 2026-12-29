@@ -105,6 +105,12 @@ covers `Insert`, `InsertAll`, `Update`, `Save`, `Delete`, `Restore`, `UpdateAny`
 > entries; they become correct once their TTL expires. Running more than one instance?
 > Use Redis, or keep TTLs short.
 
+> **One store, several databases?** A cache key is made from the SQL, its arguments and the
+> tables it reads. It doesn't say which database the query ran on. Give each database its own
+> `CachePrefix` (`"kiln:shard-1:"`, `"kiln:shard-2:"`), or a database will be served another's
+> cached rows. `kilnshard.New` refuses shards that share a store and prefix, but it can't tell
+> when two different store values point at the same Redis.
+
 > **After migrations or deploys** that change columns, Redis may still hold results in the
 > old shape until they expire. Change `CachePrefix` (for example, include your schema
 > version), or flush the prefix.

@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"sync"
 
@@ -100,10 +101,36 @@ func New(shards map[string]*orm.DB, opts ...Option) (*Router, error) {
 		r.names = append(r.names, name)
 	}
 	sort.Strings(r.names)
+	if err := sharedCache(r); err != nil {
+		return nil, err
+	}
 	for _, o := range opts {
 		o(r)
 	}
 	return r, nil
+}
+
+// sharedCache refuses two shards whose result caches use the same store
+// and prefix: cache keys don't say which database a query ran on, so one
+// shard would be served the other's rows.
+func sharedCache(r *Router) error {
+	type space struct {
+		store  any
+		prefix string
+	}
+	seen := map[space]string{}
+	for _, name := range r.names {
+		store, prefix := r.shards[name].CacheSpace()
+		if store == nil || !reflect.TypeOf(store).Comparable() {
+			continue
+		}
+		sp := space{store, prefix}
+		if other, ok := seen[sp]; ok {
+			return fmt.Errorf("kilnshard: shards %q and %q share a cache store and prefix %q, so each would be served the other's cached rows; give each shard its own orm.CachePrefix (e.g. %q)", other, name, prefix, prefix+name+":")
+		}
+		seen[sp] = name
+	}
+	return nil
 }
 
 // Names returns the shard names, sorted.

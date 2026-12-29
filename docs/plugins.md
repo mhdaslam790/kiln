@@ -482,6 +482,10 @@ applied, err := shards.Migrate(ctx, 4, migrations) // in your migration runner
   shards (use `Each`). Moving keys between shards is up to you: copy, then change `Lookup`.
 - An empty key (`kilnshard.With(ctx, "")`, e.g. an anonymous request) is `ErrNoKey`, like a
   missing one, rather than sending all such data to one shard.
+- **Result cache:** give each shard its own `orm.CachePrefix` (`"kiln:shard-1:"`) when the
+  shards share a store such as one Redis. Cache keys don't say which database a query ran on,
+  so shards would be served each other's rows. `New` returns an error when two shards use the
+  same store value and prefix.
 - Picking a shard costs ~60ns, no allocations.
 
 ### Writing a plugin

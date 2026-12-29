@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mhdaslam790/kiln/dialect"
 	"github.com/mhdaslam790/kiln/q"
 )
 
@@ -121,5 +122,47 @@ func TestCacheReplicaLag(t *testing.T) {
 		if got := c.recent(tc.vers); got != tc.want {
 			t.Errorf("recent(%q) = %v, want %v", tc.vers, got, tc.want)
 		}
+	}
+}
+
+// Different queries never share a key, even when string arguments or
+// table names contain bytes a separator-based encoding would use.
+func TestCacheKeyNoCollisions(t *testing.T) {
+	c := &resultCache{prefix: "kiln:"}
+	pg := dialect.KindPostgres
+	key := func(kind dialect.Kind, sql string, tables []string, args ...any) string {
+		t.Helper()
+		k, err := c.key(kind, dialect.Stmt{SQL: sql, Args: args}, tables)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	const two = "SELECT * FROM users WHERE a = $1 AND b = $2"
+	users := []string{"users"}
+	for name, pair := range map[string][2]string{
+		"separator in an argument": {key(pg, two, users, "x\x01string\x00y", "z"), key(pg, two, users, "x", "y\x01string\x00z")},
+		"separator in a table":     {key(pg, "SELECT 1", []string{"a\x02b"}), key(pg, "SELECT 1", []string{"a", "b"})},
+		"argument type":            {key(pg, two, users, int64(1), "z"), key(pg, two, users, "1", "z")},
+		"dialect":                  {key(pg, "SELECT 1", users), key(dialect.KindMySQL, "SELECT 1", users)},
+		"SQL into arguments":       {key(pg, "SELECT 1", users, "a"), key(pg, "SELECT 1a", users)},
+	} {
+		if pair[0] == pair[1] {
+			t.Errorf("%s: two different queries share key %s", name, pair[0])
+		}
+	}
+	if k1, k2 := key(pg, two, users, "x", "y"), key(pg, two, users, "x", "y"); k1 != k2 {
+		t.Error("the same query gave two keys")
+	}
+}
+
+func TestCacheSpace(t *testing.T) {
+	db, _ := fakeDB(t, 1)
+	if s, p := db.CacheSpace(); s != nil || p != "" {
+		t.Fatalf("without cache: %v, %q", s, p)
+	}
+	WithCache(CachePrefix("app:"))(db)
+	if s, p := db.CacheSpace(); s != db.cache.store || p != "app:" {
+		t.Fatalf("with cache: %v, %q", s, p)
 	}
 }

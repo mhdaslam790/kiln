@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mhdaslam790/kiln/cache"
 	"github.com/mhdaslam790/kiln/dialect"
 	"github.com/mhdaslam790/kiln/orm"
 )
@@ -144,5 +145,42 @@ func BenchmarkShard(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _, _ = r.Shard(ctx, "customer-12345")
+	}
+}
+
+// mapStore is a cache.Store whose type is not comparable.
+type mapStore map[string][]byte
+
+func (mapStore) Get(context.Context, string) ([]byte, bool, error)        { return nil, false, nil }
+func (mapStore) Set(context.Context, string, []byte, time.Duration) error { return nil }
+func (mapStore) Delete(context.Context, ...string) error                  { return nil }
+
+// Shards sharing a result cache store and prefix would serve each other's
+// cached rows, so New refuses them.
+func TestNewRefusesSharedCache(t *testing.T) {
+	shared := cache.NewMemory()
+	open := func(opts ...orm.CacheOption) *orm.DB {
+		return orm.Open(&sql.DB{}, dialect.Postgres(), orm.WithCache(opts...))
+	}
+	_, err := New(map[string]*orm.DB{
+		"s1": open(orm.CacheStore(shared)),
+		"s2": open(orm.CacheStore(shared)),
+		"s3": orm.Open(&sql.DB{}, dialect.Postgres()), // no cache
+	})
+	if err == nil || !strings.Contains(err.Error(), `shards "s1" and "s2" share a cache store`) {
+		t.Fatalf("shared store and prefix: err = %v", err)
+	}
+
+	for name, shards := range map[string]map[string]*orm.DB{
+		"own prefixes": {
+			"s1": open(orm.CacheStore(shared), orm.CachePrefix("kiln:s1:")),
+			"s2": open(orm.CacheStore(shared), orm.CachePrefix("kiln:s2:")),
+		},
+		"own stores":                {"s1": open(), "s2": open()},
+		"store type not comparable": {"s1": open(orm.CacheStore(mapStore{})), "s2": open(orm.CacheStore(mapStore{}))},
+	} {
+		if _, err := New(shards); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
