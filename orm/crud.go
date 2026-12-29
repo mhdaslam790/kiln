@@ -191,10 +191,74 @@ func setInt(v reflect.Value, id int64) {
 // scoped builds a query on the model's table with automatic scopes applied.
 func scoped(m *meta.Model, qs []q.Querier) q.Query {
 	qq := q.Apply(q.From(m.Table), qs...)
+	if len(qq.Joins) != 0 && qq.RawSQL == "" {
+		qualifyOwn(m, &qq)
+	}
 	if m.DeletedAt != nil && !qq.IsUnscoped && qq.RawSQL == "" {
 		qq.WhereCond = q.And(q.Null(qq.Table+"."+m.DeletedAt.Column), qq.WhereCond)
 	}
 	return qq
+}
+
+// qualifyOwn prefixes the model's own column names with its table (or
+// alias) in a query with joins, so a column the joined tables also have
+// ("id", "name") means the main table's instead of being ambiguous. Names
+// already qualified, other tables' columns and expressions are left as
+// written. Filters and slices are copied, never changed in place: scopes
+// and queriers are reused across calls.
+func qualifyOwn(m *meta.Model, qq *q.Query) {
+	own := strings.TrimSuffix(ownColumns(qq.Table), "*")
+	name := func(field string) string {
+		if f := m.Field(field); f != nil && f.Column == field {
+			return own + field
+		}
+		return field
+	}
+	names := func(in []string) []string {
+		if len(in) == 0 {
+			return in
+		}
+		out := make([]string, len(in))
+		for i, n := range in {
+			out[i] = name(n)
+		}
+		return out
+	}
+	qq.Fields = names(qq.Fields)
+	qq.GroupBy = names(qq.GroupBy)
+	if len(qq.Sorts) != 0 {
+		sorts := make([]q.SortField, len(qq.Sorts))
+		for i, sf := range qq.Sorts {
+			sf.Field = name(sf.Field)
+			sorts[i] = sf
+		}
+		qq.Sorts = sorts
+	}
+	qq.WhereCond = qualifyFilter(qq.WhereCond, name)
+	qq.HavingCond = qualifyFilter(qq.HavingCond, name)
+}
+
+func qualifyFilter(f q.Filter, name func(string) string) q.Filter {
+	switch x := f.(type) {
+	case q.Cond:
+		x.Field = name(x.Field)
+		return x
+	case q.AndFilter:
+		return q.AndFilter{Inner: qualifyFilters(x.Inner, name)}
+	case q.OrFilter:
+		return q.OrFilter{Inner: qualifyFilters(x.Inner, name)}
+	case q.NotFilter:
+		return q.NotFilter{Inner: qualifyFilter(x.Inner, name)}
+	}
+	return f // nil, q.Expr: raw SQL, written by the caller
+}
+
+func qualifyFilters(in []q.Filter, name func(string) string) []q.Filter {
+	out := make([]q.Filter, len(in))
+	for i, f := range in {
+		out[i] = qualifyFilter(f, name)
+	}
+	return out
 }
 
 // ownColumns returns "table.*" for the query's main table, or "alias.*"

@@ -83,6 +83,12 @@ combined with `And Or Not`, plus `Expr("lower(email) = ?", e)` for raw SQL fragm
 `Select(cols...)`, `Distinct()`, `Group`, `Having`, `Join`, `LeftJoinOn`, `ForUpdate()`
 (row lock), `Unscoped()` (include soft-deleted rows).
 
+**With a join**, a plain name that is one of the model's own columns means the main table's
+column, in filters, `Select`, `Sort`, `Group` and `Having`. So
+`users.FindAll(ctx, q.Join("posts", "posts.user_id = users.id"), q.Eq("id", 7))` filters on
+`users.id`, even though `posts` has an `id` too. To use the joined table's column, qualify it
+(`posts.id`). Names that only the joined table has (`title`) and expressions are left as written.
+
 `Sort` fields and `Set` targets are always column names (`name`, `users.name`, even
 `display name`): kiln quotes them, so a `?sort=` parameter can't inject SQL, and an unknown
 name is an error. Check user input against your own list of sortable columns anyway, so users
