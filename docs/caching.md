@@ -96,6 +96,9 @@ covers `Insert`, `InsertAll`, `Update`, `Save`, `Delete`, `Restore`, `UpdateAny`
   `db.Query(orm.Cached(ctx, 0, "users", "orders"), &rows, "SELECT ...")`. Name extra
   tables in the same way when a `q.Expr` fragment reads another table.
 - **Many identical misses at once** share a single database query.
+- **Invalidation finishes even if the request ends.** A write that committed always
+  invalidates, even when its `ctx` is cancelled or times out right after the write. The
+  store's own timeouts stop a stuck call (go-redis: 3s).
 - **Store failures never fail a query.** If Redis is down, reads fall back to the
   database and `CacheOnError` is called.
 - **Hooks see cache hits:** `orm.Event.Cached` is true, and `WithLogger` logs `cached=true`.

@@ -200,7 +200,12 @@ func (c *resultCache) fail(ctx context.Context, err error) {
 
 func (c *resultCache) versionKey(table string) string { return c.prefix + "v:" + table }
 
+// bump gives tables a fresh version. It runs after the write committed, so
+// it must not stop when ctx does: a request cancelled or timed out right
+// after its write would leave the old rows cached until the TTL. The
+// store's own timeouts (go-redis: 3s) bound it instead.
 func (c *resultCache) bump(ctx context.Context, tables []string) error {
+	ctx = context.WithoutCancel(ctx)
 	var errs []error
 	for _, t := range dedupe(tables) {
 		if err := c.store.Set(ctx, c.versionKey(t), []byte(newToken()), 0); err != nil {
