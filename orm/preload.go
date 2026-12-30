@@ -73,20 +73,24 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 		if len(path) == 1 {
 			levelQs = qs
 		}
-		// For many-to-many, the join table maps target keys to owner keys.
-		var links map[any][]any
-		targetKeys := keys
-		if a.Kind == meta.ManyToMany {
-			if links, targetKeys, err = db.m2mLinks(ctx, a, keys); err != nil {
-				return err
-			}
+		groups, err := db.preloadGroups(ctx, a, tm, keys, levelQs)
+		if err != nil {
+			return err
 		}
+		// One query per group; the groups' children are gathered in one
+		// slice so the next level is loaded once for all of them.
 		children := reflect.MakeSlice(reflect.SliceOf(tm.Type), 0, 0)
-		if len(targetKeys) > 0 {
-			qq := scoped(tm, append([]q.Querier{q.In(tm.Table+"."+a.TargetCol, targetKeys...)}, levelQs...))
-			if children, err = db.selectModels(ctx, tm, qq); err != nil {
-				return err
+		ends := make([]int, len(groups))
+		for i, g := range groups {
+			if len(g.targets) > 0 {
+				qq := scoped(tm, append([]q.Querier{q.In(tm.Table+"."+a.TargetCol, g.targets...)}, levelQs...))
+				part, err := db.selectModels(ctx, tm, qq)
+				if err != nil {
+					return err
+				}
+				children = reflect.AppendSlice(children, part)
 			}
+			ends[i] = children.Len()
 		}
 		if len(path) > 1 && children.Len() > 0 {
 			cs := make([]reflect.Value, children.Len())
@@ -97,19 +101,34 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 				return err
 			}
 		}
-		for i := 0; i < children.Len(); i++ {
-			c := children.Index(i)
-			k, ok := normKey(c.FieldByIndex(targetField.Index))
-			if !ok {
-				continue
+		from := 0
+		for gi, g := range groups {
+			// A target linked to owners of several groups is read once per
+			// group: each copy goes to that group's owners only.
+			var mine map[any]bool
+			if len(groups) > 1 && g.links != nil {
+				mine = make(map[any]bool, len(g.owners))
+				for _, k := range g.owners {
+					mine[k] = true
+				}
 			}
-			if links == nil {
-				byKey[k] = append(byKey[k], c)
-				continue
+			for i := from; i < ends[gi]; i++ {
+				c := children.Index(i)
+				k, ok := normKey(c.FieldByIndex(targetField.Index))
+				if !ok {
+					continue
+				}
+				if g.links == nil {
+					byKey[k] = append(byKey[k], c)
+					continue
+				}
+				for _, ok := range g.links[k] {
+					if mine == nil || mine[ok] {
+						byKey[ok] = append(byKey[ok], c)
+					}
+				}
 			}
-			for _, ok := range links[k] {
-				byKey[ok] = append(byKey[ok], c)
-			}
+			from = ends[gi]
 		}
 	}
 
@@ -146,6 +165,148 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 		}
 	}
 	return nil
+}
+
+// preloadGroup is one query of a preload: the target keys it reads and,
+// for many-to-many, the owners they are for and the join rows.
+type preloadGroup struct {
+	owners, targets []any
+	links           map[any][]any // many-to-many: target key -> owner keys
+}
+
+// preloadGroups splits the keys of one preload level into queries that
+// each stay under the database's parameter limit (SQL Server 2,100,
+// PostgreSQL and MySQL 65,535). Usually that is a single query.
+//
+// For many-to-many the groups are made of whole owners, so each owner's
+// targets come from one query and keep the order of q.Sort.
+func (db *DB) preloadGroups(ctx context.Context, a *meta.Assoc, tm *meta.Model, keys []any, qs []q.Querier) ([]preloadGroup, error) {
+	if a.Kind != meta.ManyToMany {
+		size, err := db.preloadBatch(tm, qs, len(keys))
+		if err != nil {
+			return nil, err
+		}
+		var groups []preloadGroup
+		for _, part := range batches(keys, size) {
+			groups = append(groups, preloadGroup{owners: part, targets: part})
+		}
+		return groups, nil
+	}
+	links := map[any][]any{}
+	var targets []any
+	for _, part := range batches(keys, db.keysPerStatement(0)) {
+		l, t, err := db.m2mLinks(ctx, a, part)
+		if err != nil {
+			return nil, err
+		}
+		for _, tk := range t { // a target of owners in two batches comes back twice
+			if _, seen := links[tk]; !seen {
+				targets = append(targets, tk)
+			}
+			links[tk] = append(links[tk], l[tk]...)
+		}
+	}
+	size, err := db.preloadBatch(tm, qs, len(targets))
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) <= size {
+		return []preloadGroup{{owners: keys, targets: targets, links: links}}, nil
+	}
+	byOwner := map[any][]any{}
+	for _, tk := range targets {
+		for _, ok := range links[tk] {
+			byOwner[ok] = append(byOwner[ok], tk)
+		}
+	}
+	sorted := len(q.Apply(q.From(tm.Table), qs...).Sorts) > 0
+	var groups []preloadGroup
+	var g preloadGroup
+	in := map[any]bool{}
+	flush := func() {
+		if len(g.owners) > 0 {
+			g.links = links
+			groups = append(groups, g)
+		}
+		g, in = preloadGroup{}, map[any]bool{}
+	}
+	for _, ok := range keys {
+		ts := byOwner[ok]
+		if len(ts) > size {
+			if sorted {
+				return nil, fmt.Errorf("orm: Preload %s: %d linked records for one owner is over the %d one query can read, so q.Sort can't order them", a.Name, len(ts), size)
+			}
+			flush()
+			for _, part := range batches(ts, size) {
+				groups = append(groups, preloadGroup{owners: []any{ok}, targets: part, links: links})
+			}
+			continue
+		}
+		added := 0
+		for _, tk := range ts {
+			if !in[tk] {
+				added++
+			}
+		}
+		if len(g.targets)+added > size {
+			flush()
+		}
+		g.owners = append(g.owners, ok)
+		for _, tk := range ts {
+			if !in[tk] {
+				in[tk] = true
+				g.targets = append(g.targets, tk)
+			}
+		}
+	}
+	flush()
+	return groups, nil
+}
+
+// preloadBatch returns how many keys one preload query may carry beside
+// the parameters of the caller's filters. When n keys need more than one
+// query, q.Limit and q.Offset would apply to each query, so they are
+// refused.
+func (db *DB) preloadBatch(tm *meta.Model, qs []q.Querier, n int) (int, error) {
+	size := db.keysPerStatement(0)
+	if n <= size {
+		return size, nil
+	}
+	qq := scoped(tm, qs)
+	st, err := db.dialect.Select(qq)
+	if err != nil {
+		return 0, err
+	}
+	size = db.keysPerStatement(len(st.Args))
+	if n > size && (qq.LimitN > 0 || qq.OffsetN > 0) {
+		return 0, fmt.Errorf("orm: Preload with q.Limit or q.Offset needs one query, but %d keys need several (at most %d each)", n, size)
+	}
+	return size, nil
+}
+
+// keysPerStatement returns how many keys an IN list may hold in a
+// statement that carries other parameters too. paramReserve is kept free
+// for filters that plugins (tenant scopes) add later.
+func (db *DB) keysPerStatement(other int) int {
+	params, _ := db.bulkLimits()
+	return max(1, params-other-paramReserve)
+}
+
+// paramReserve is the room left in every split statement for parameters
+// kiln doesn't see when it splits: a scope plugin's filters.
+const paramReserve = 64
+
+// batches splits keys into runs of at most size.
+func batches(keys []any, size int) [][]any {
+	if len(keys) <= size {
+		return [][]any{keys}
+	}
+	out := make([][]any, 0, (len(keys)+size-1)/size)
+	for len(keys) > size {
+		out = append(out, keys[:size:size])
+		keys = keys[size:]
+	}
+	return append(out, keys)
 }
 
 // normKey turns a key column value into a comparable map key so that, for

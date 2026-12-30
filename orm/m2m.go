@@ -124,7 +124,26 @@ func (db *DB) Link(ctx context.Context, owner any, assoc string, targets ...any)
 	return db.link(ctx, a, ok, keys)
 }
 
+// link adds the missing links of ownerKey to keys. Many keys are split so
+// that each statement stays under the database's parameter and row limits;
+// the parts then run in one transaction.
 func (db *DB) link(ctx context.Context, a *meta.Assoc, ownerKey any, keys []any) error {
+	params, rows := db.bulkLimits()
+	size := min(db.keysPerStatement(1), rows, params/2)
+	if len(keys) <= size {
+		return db.linkBatch(ctx, a, ownerKey, keys)
+	}
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		for _, part := range batches(keys, size) {
+			if err := db.linkBatch(ctx, a, ownerKey, part); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (db *DB) linkBatch(ctx context.Context, a *meta.Assoc, ownerKey any, keys []any) error {
 	// Skip pairs that already exist (portable alternative to ON CONFLICT).
 	st, err := db.dialect.Select(q.From(a.JoinTable).Select(a.JoinTargetCol).
 		Where(q.Eq(a.JoinOwnerCol, ownerKey), q.In(a.JoinTargetCol, keys...)))
@@ -185,14 +204,28 @@ func (db *DB) Unlink(ctx context.Context, owner any, assoc string, targets ...an
 	if err != nil {
 		return err
 	}
-	where := q.Eq(a.JoinOwnerCol, ok)
-	if len(targets) > 0 {
-		keys, err := targetKeys(tm, a.TargetCol, targets)
-		if err != nil {
-			return err
-		}
-		where = q.And(where, q.In(a.JoinTargetCol, keys...))
+	if len(targets) == 0 {
+		return db.unlink(ctx, a, q.Eq(a.JoinOwnerCol, ok))
 	}
+	keys, err := targetKeys(tm, a.TargetCol, targets)
+	if err != nil {
+		return err
+	}
+	parts := batches(keys, db.keysPerStatement(1))
+	if len(parts) == 1 {
+		return db.unlink(ctx, a, q.And(q.Eq(a.JoinOwnerCol, ok), q.In(a.JoinTargetCol, keys...)))
+	}
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		for _, part := range parts {
+			if err := db.unlink(ctx, a, q.And(q.Eq(a.JoinOwnerCol, ok), q.In(a.JoinTargetCol, part...))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (db *DB) unlink(ctx context.Context, a *meta.Assoc, where q.Filter) error {
 	st, err := db.dialect.Delete(a.JoinTable, where)
 	if err != nil {
 		return err

@@ -97,6 +97,12 @@ NULL, as with `Eq` and `Ne`: `q.In("bio", "x", nil)` matches `"x"` or NULL, and
 follows SQL: rows where the column is NULL don't match (`q.NotIn("bio", "x")` skips them),
 the same as `Ne`. To include them, use `q.Or(q.NotIn("bio", "x"), q.Null("bio"))`.
 
+Each value of an `In` list is one parameter, and a statement can carry only so many:
+2,100 on SQL Server, 65,535 on PostgreSQL and MySQL, 32,766 on SQLite (999 in builds
+before 3.32). A longer list fails with the database's error. Split it yourself, or select
+the keys with a sub-query (`q.In("user_id", q.From(...))`). The lists kiln builds itself
+(`InsertAll`, `Preload`, `Link`, `Unlink`) are split for you.
+
 **With a join**, a plain name that is one of the model's own columns means the main table's
 column, in filters, `Select`, `Sort`, `Group` and `Having`. So
 `users.FindAll(ctx, q.Join("posts", "posts.user_id = users.id"), q.Eq("id", 7))` filters on
@@ -334,6 +340,12 @@ users.PreloadAll(ctx, list, "Posts.Comments")                       // nested: o
 db.Preload(ctx, &u, "Posts", q.Eq("published", true), q.Sort("-id")) // filtered
 ```
 
+Each level is one `IN (...)` query on the parents' keys. When there are more keys than one
+statement can carry (about 2,000 on SQL Server, 65,000 on PostgreSQL and MySQL, 900 on
+SQLite), the level is split into several queries, and each record's children keep the
+order of `q.Sort`. `q.Limit` and `q.Offset` would then apply to each query rather than to
+the whole level, so a preload that needs several queries refuses them with an error.
+
 ### Many-to-many
 
 Declare the join table with an `m2m` tag:
@@ -361,6 +373,12 @@ users.Unlink(ctx, &u, "Roles")                          // remove all of u's lin
 
 users.Insert(ctx, &User{Roles: []Role{{Name: "new"}, existing}}, orm.Cascade()) // inserts new roles, links all
 ```
+
+Many links are split the same way: `Link` and `Unlink` with thousands of targets run
+several statements in one transaction. A many-to-many preload splits by owner, so each
+owner's targets come from one query. A single owner linked to more targets than one query
+can carry is still loaded, but `q.Sort` can't order them across queries, so that case
+returns an error.
 
 The join table is a normal table that you create in a migration:
 
