@@ -111,7 +111,7 @@ type timeDest struct{ p *time.Time }
 func (d *timeDest) set(p unsafe.Pointer) { d.p = (*time.Time)(p) }
 func (d *timeDest) Scan(v any) error {
 	if x, ok := v.(time.Time); ok {
-		*d.p = x
+		*d.p = x.UTC() // in UTC on every database, as nullTime
 		return nil
 	}
 	var n nullTime

@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/mhdaslam790/kiln/dialect"
@@ -235,7 +236,7 @@ func columnChange(d dialect.Dialect, cur, want schema.Column, dec declared) (sch
 	if dec.sqlType && !sameSQLType(cur.SQLType, want.SQLType) {
 		out.SQLType, changed = want.SQLType, true
 	}
-	if dec.def && (cur.HasDef != want.HasDef || fmt.Sprint(cur.Default) != fmt.Sprint(want.Default)) {
+	if dec.def && (cur.HasDef != want.HasDef || (fmt.Sprint(cur.Default) != fmt.Sprint(want.Default) && !(isNow(cur.Default) && isNow(want.Default)))) {
 		out.Default, out.HasDef, changed = want.Default, want.HasDef, true
 	}
 	return out, changed
@@ -306,4 +307,22 @@ func canonSQLType(s string) string {
 		return base + "(" + args
 	}
 	return base
+}
+
+// nowForms are the ways databases write "the current time" as a default:
+// kiln writes CURRENT_TIMESTAMP as UTC_TIMESTAMP(6) on MySQL and
+// SYSUTCDATETIME() on SQL Server, and each server reports its own spelling.
+var nowForms = regexp.MustCompile(`^(?i)(current_timestamp|now|utc_timestamp|sysutcdatetime|getdate|getutcdate|sysdatetime|localtimestamp)(\(\d*\))?$`)
+
+// isNow reports whether a default is the current time in any spelling.
+func isNow(v any) bool {
+	r, ok := v.(schema.Raw)
+	if !ok {
+		return false
+	}
+	s := strings.TrimSpace(string(r))
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		s = s[1 : len(s)-1]
+	}
+	return nowForms.MatchString(s)
 }

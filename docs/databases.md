@@ -20,7 +20,8 @@ SQL-generation tests, and by the integration suite when `MSSQL_DSN` is set.
 
 | Problem | Fix |
 |---|---|
-| Scan error into `time.Time` on MySQL | Add `parseTime=true` to the DSN |
+| Scan error into `sql.NullTime` on MySQL | Add `parseTime=true` to the DSN |
+| MySQL times read back with whole seconds | The column is `DATETIME` without fractions (made by an older kiln): `ChangeColumn` it to `schema.DateTime` (`DATETIME(6)`) |
 | Foreign keys not enforced on SQLite | Add `_pragma=foreign_keys(1)` to the DSN |
 | `DATABASE_URL is not set` | Add `DATABASE_URL=...` to `.env` in the project root, export it, or pass `--dsn`. Or set `"connect"` in `kiln.json` to use your app's own connection code ([details](getting-started.md#using-your-applications-connection-instead-of-database_url)) |
 | `--dsn can't be used with "connect"` | `kiln.json` names a connect function, which decides the database. Point your app config at the other database, or remove `"connect"` |

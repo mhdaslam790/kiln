@@ -9,6 +9,10 @@ import (
 // nullTime is a NULL-safe time holder that, unlike sql.NullTime, also reads
 // times SQLite returns as text: an expression such as MIN(created_at) loses
 // the column's declared type, so the driver hands back the stored string.
+//
+// Times come out in UTC on every database, as kiln writes them: PostgreSQL
+// would give the session's zone, the others UTC (the same instant, but ==
+// and printing would differ).
 type nullTime struct {
 	Time  time.Time
 	Valid bool
@@ -17,7 +21,7 @@ type nullTime struct {
 func (n *nullTime) Scan(v any) error {
 	switch x := v.(type) {
 	case time.Time:
-		n.Time, n.Valid = x, true
+		n.Time, n.Valid = x.UTC(), true
 	case nil:
 		n.Time, n.Valid = time.Time{}, false
 	case string:
@@ -48,7 +52,7 @@ func (n *nullTime) parse(s string) error {
 	}
 	for _, l := range timeLayouts {
 		if t, err := time.Parse(l, s); err == nil {
-			n.Time, n.Valid = t, true
+			n.Time, n.Valid = t.UTC(), true
 			return nil
 		}
 	}

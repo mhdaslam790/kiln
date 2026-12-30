@@ -20,7 +20,8 @@ The library has **no driver dependencies**, so install the driver for your datab
 | SQLite (3.35+) | `modernc.org/sqlite` | `sqlite` | `file:app.db?_pragma=foreign_keys(1)` |
 | SQL Server | `github.com/microsoft/go-mssqldb` | `sqlserver` | `sqlserver://sa:pass@localhost:1433?database=app` |
 
-> MySQL needs `parseTime=true` so that `DATETIME` columns scan into `time.Time`.
+> On MySQL, add `parseTime=true`. kiln reads times into `time.Time` without it, but
+> `sql.NullTime` and other drivers' types need it.
 > SQLite needs `foreign_keys(1)` for foreign keys to be enforced.
 
 ## Getting started
