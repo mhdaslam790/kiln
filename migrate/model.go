@@ -57,7 +57,7 @@ func TableOf(model any) (*ModelTable, error) {
 			refCol = "id"
 		}
 		mt.ForeignKeys = append(mt.ForeignKeys, schema.ForeignKey{
-			Name: "fk_" + m.Table + "_" + col, Columns: []string{col},
+			Name: schema.ForeignKeyName(m.Table, col), Columns: []string{col},
 			RefTable: refTable, RefColumns: []string{refCol}, OnDelete: onDelete,
 		})
 	}

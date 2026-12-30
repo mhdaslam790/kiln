@@ -21,7 +21,9 @@ func (d *sqlDialect) Raw(sql string, args []any) (Stmt, error) {
 
 func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 	one := func(s string) ([]Stmt, error) { return []Stmt{{SQL: s}}, nil }
-	t := d.Quote
+	// Tables and columns here are always names, never expressions: quoted
+	// whatever they hold ("display name", "it's"), per part ("s.t").
+	t := d.ident
 	switch o := op.(type) {
 	case schema.CreateTable:
 		return d.createTable(o)
@@ -38,9 +40,10 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 		case KindMySQL:
 			return one("RENAME TABLE " + t(o.Name) + " TO " + t(o.NewName))
 		case KindMSSQL:
-			return one("EXEC sp_rename " + sqlString(o.Name) + ", " + sqlString(o.NewName))
+			return one("EXEC sp_rename " + sqlString(t(o.Name)) + ", " + sqlString(bareName(o.NewName)))
 		}
-		return one("ALTER TABLE " + t(o.Name) + " RENAME TO " + t(o.NewName))
+		// The new name can't carry a schema: the table stays in its own.
+		return one("ALTER TABLE " + t(o.Name) + " RENAME TO " + d.quoteOne(bareName(o.NewName)))
 
 	case schema.AddColumn:
 		if o.Column.Unique && d.kind == KindSQLite {
@@ -61,7 +64,7 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 		ref := o.Column.Ref
 		if ref != nil && d.kind == KindSQLite {
 			// SQLite can only add a foreign key inline with the column.
-			def += " REFERENCES " + t(ref.RefTable) + " (" + d.quoteList(ref.RefColumns) + ")"
+			def += " REFERENCES " + t(ref.RefTable) + " (" + d.identList(ref.RefColumns) + ")"
 			if ref.OnDelete != "" {
 				def += " ON DELETE " + ref.OnDelete
 			}
@@ -91,7 +94,7 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 
 	case schema.RenameColumn:
 		if d.kind == KindMSSQL {
-			return one("EXEC sp_rename " + sqlString(o.Table+"."+o.Name) + ", " + sqlString(o.NewName) + ", 'COLUMN'")
+			return one("EXEC sp_rename " + sqlString(t(o.Table)+"."+d.quoteOne(o.Name)) + ", " + sqlString(o.NewName) + ", 'COLUMN'")
 		}
 		return one("ALTER TABLE " + t(o.Table) + " RENAME COLUMN " + t(o.Name) + " TO " + t(o.NewName))
 
@@ -109,9 +112,9 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 		case KindSQLite:
 			return nil, errors.New("dialect: SQLite cannot drop a foreign key from an existing table")
 		case KindMySQL:
-			return one("ALTER TABLE " + t(o.Table) + " DROP FOREIGN KEY " + t(o.Name))
+			return one("ALTER TABLE " + t(o.Table) + " DROP FOREIGN KEY " + d.quoteOne(o.Name))
 		}
-		return one("ALTER TABLE " + t(o.Table) + " DROP CONSTRAINT " + t(o.Name))
+		return one("ALTER TABLE " + t(o.Table) + " DROP CONSTRAINT " + d.quoteOne(o.Name))
 
 	case schema.CreateIndex:
 		return d.createIndex(o)
@@ -119,19 +122,21 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 	case schema.DropIndex:
 		switch d.kind {
 		case KindMySQL:
-			return one("DROP INDEX " + t(o.Name) + " ON " + t(o.Table))
+			return one("DROP INDEX " + d.quoteOne(o.Name) + " ON " + t(o.Table))
 		case KindMSSQL:
 			s := "DROP INDEX "
 			if o.IfExists {
 				s += "IF EXISTS "
 			}
-			return one(s + t(o.Name) + " ON " + t(o.Table))
+			return one(s + d.quoteOne(o.Name) + " ON " + t(o.Table))
 		}
 		s := "DROP INDEX "
 		if o.IfExists {
 			s += "IF EXISTS "
 		}
-		return one(s + t(o.Name))
+		// PostgreSQL and SQLite name an index by its schema, which is its
+		// table's: "s"."idx" for a table "s.t".
+		return one(s + d.indexName(o.Name, o.Table))
 
 	case schema.AllowUnsafe:
 		return nil, nil // lint marker, no SQL
@@ -152,13 +157,13 @@ func (d *sqlDialect) DDL(op schema.Op) ([]Stmt, error) {
 func (d *sqlDialect) createTable(o schema.CreateTable) ([]Stmt, error) {
 	var sb strings.Builder
 	if o.IfNotExists && d.kind == KindMSSQL {
-		sb.WriteString("IF OBJECT_ID(" + sqlString(o.Name) + ", 'U') IS NULL ")
+		sb.WriteString("IF OBJECT_ID(" + sqlString(d.ident(o.Name)) + ", 'U') IS NULL ")
 	}
 	sb.WriteString("CREATE TABLE ")
 	if o.IfNotExists && d.kind != KindMSSQL {
 		sb.WriteString("IF NOT EXISTS ")
 	}
-	sb.WriteString(d.Quote(o.Name))
+	sb.WriteString(d.ident(o.Name))
 	sb.WriteString(" (")
 
 	pk := o.PrimaryKey
@@ -181,10 +186,10 @@ func (d *sqlDialect) createTable(o schema.CreateTable) ([]Stmt, error) {
 		parts = append(parts, def)
 	}
 	if !inlinePK && len(pk) > 0 {
-		parts = append(parts, "PRIMARY KEY ("+d.quoteList(pk)+")")
+		parts = append(parts, "PRIMARY KEY ("+d.identList(pk)+")")
 	}
 	for _, u := range o.Uniques {
-		parts = append(parts, "CONSTRAINT "+d.Quote(schema.IndexName(o.Name, u, true))+" UNIQUE ("+d.quoteList(u)+")")
+		parts = append(parts, "CONSTRAINT "+d.quoteOne(schema.IndexName(o.Name, u, true))+" UNIQUE ("+d.identList(u)+")")
 	}
 	for _, fk := range o.ForeignKeys {
 		parts = append(parts, d.fkDef(fk))
@@ -197,6 +202,7 @@ func (d *sqlDialect) createTable(o schema.CreateTable) ([]Stmt, error) {
 	return []Stmt{{SQL: sb.String()}}, nil
 }
 
+// quoteList quotes index columns, which may be expressions: lower(email).
 func (d *sqlDialect) quoteList(cols []string) string {
 	q := make([]string, len(cols))
 	for i, c := range cols {
@@ -205,9 +211,37 @@ func (d *sqlDialect) quoteList(cols []string) string {
 	return strings.Join(q, ", ")
 }
 
+// identList quotes columns that can only be names (keys, constraints).
+func (d *sqlDialect) identList(cols []string) string {
+	q := make([]string, len(cols))
+	for i, c := range cols {
+		q[i] = d.ident(c)
+	}
+	return strings.Join(q, ", ")
+}
+
+// bareName is a table name without its schema: "s.t" is "t".
+func bareName(table string) string {
+	if i := strings.LastIndexByte(table, '.'); i >= 0 {
+		return table[i+1:]
+	}
+	return table
+}
+
+// indexName quotes an index name for CREATE/DROP INDEX on PostgreSQL and
+// SQLite, where an index lives in its table's schema and is named by it.
+// A name that already has a schema is kept as given.
+func (d *sqlDialect) indexName(name, table string) string {
+	i := strings.LastIndexByte(table, '.')
+	if i < 0 || strings.Contains(name, ".") || (d.kind != KindPostgres && d.kind != KindSQLite) {
+		return d.ident(name)
+	}
+	return d.ident(table[:i]) + "." + d.quoteOne(name)
+}
+
 func (d *sqlDialect) fkDef(fk schema.ForeignKey) string {
-	s := "CONSTRAINT " + d.Quote(fk.Name) + " FOREIGN KEY (" + d.quoteList(fk.Columns) + ") REFERENCES " +
-		d.Quote(fk.RefTable) + " (" + d.quoteList(fk.RefColumns) + ")"
+	s := "CONSTRAINT " + d.quoteOne(fk.Name) + " FOREIGN KEY (" + d.identList(fk.Columns) + ") REFERENCES " +
+		d.ident(fk.RefTable) + " (" + d.identList(fk.RefColumns) + ")"
 	if fk.OnDelete != "" {
 		s += " ON DELETE " + fk.OnDelete
 	}
@@ -224,7 +258,7 @@ func (d *sqlDialect) createIndex(o schema.CreateIndex) ([]Stmt, error) {
 	var sb strings.Builder
 	if o.IfNotExists && d.kind == KindMSSQL {
 		sb.WriteString("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = " + sqlString(o.Name) +
-			" AND object_id = OBJECT_ID(" + sqlString(o.Table) + ")) ")
+			" AND object_id = OBJECT_ID(" + sqlString(d.ident(o.Table)) + ")) ")
 	}
 	sb.WriteString("CREATE ")
 	if o.Unique {
@@ -238,7 +272,13 @@ func (d *sqlDialect) createIndex(o schema.CreateIndex) ([]Stmt, error) {
 	if o.IfNotExists && (d.kind == KindPostgres || d.kind == KindSQLite) {
 		sb.WriteString("IF NOT EXISTS ")
 	}
-	sb.WriteString(d.Quote(o.Name) + " ON " + d.Quote(o.Table) + " (" + d.quoteList(o.Columns) + ")")
+	switch d.kind {
+	case KindSQLite: // CREATE INDEX "s"."idx" ON "t": the schema goes on the index
+		sb.WriteString(d.indexName(o.Name, o.Table) + " ON " + d.quoteOne(bareName(o.Table)))
+	default: // PostgreSQL puts the index in its table's schema
+		sb.WriteString(d.quoteOne(o.Name) + " ON " + d.ident(o.Table))
+	}
+	sb.WriteString(" (" + d.quoteList(o.Columns) + ")")
 	if o.Where != "" {
 		sb.WriteString(" WHERE " + o.Where)
 	}
@@ -246,7 +286,7 @@ func (d *sqlDialect) createIndex(o schema.CreateIndex) ([]Stmt, error) {
 }
 
 func (d *sqlDialect) changeColumn(o schema.ChangeColumn) ([]Stmt, error) {
-	t, c := d.Quote(o.Table), o.Column
+	t, c := d.ident(o.Table), o.Column
 	switch d.kind {
 	case KindSQLite:
 		return nil, errors.New("dialect: SQLite cannot change a column; recreate the table")
@@ -276,7 +316,7 @@ func (d *sqlDialect) changeColumn(o schema.ChangeColumn) ([]Stmt, error) {
 				return nil, err
 			}
 			stmts = append(stmts, Stmt{SQL: "ALTER TABLE " + t + " ADD CONSTRAINT " +
-				d.Quote("DF_"+o.Table+"_"+c.Name) + " DEFAULT " + lit + " FOR " + d.ident(c.Name)})
+				d.quoteOne("DF_"+strings.ReplaceAll(o.Table, ".", "_")+"_"+c.Name) + " DEFAULT " + lit + " FOR " + d.ident(c.Name)})
 		}
 		return stmts, nil
 	}
@@ -452,9 +492,9 @@ func (d *sqlDialect) mssqlDropDefault(table, column string) Stmt {
 	return Stmt{SQL: "DECLARE @df sysname, @sql nvarchar(max); " +
 		"SELECT @df = dc.name FROM sys.default_constraints dc " +
 		"JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id " +
-		"WHERE dc.parent_object_id = OBJECT_ID(" + sqlString(d.Quote(table)) + ") AND c.name = " + sqlString(column) + "; " +
+		"WHERE dc.parent_object_id = OBJECT_ID(" + sqlString(d.ident(table)) + ") AND c.name = " + sqlString(column) + "; " +
 		"IF @df IS NOT NULL BEGIN " +
-		"SET @sql = N" + sqlString("ALTER TABLE "+d.Quote(table)+" DROP CONSTRAINT ") + " + QUOTENAME(@df); " +
+		"SET @sql = N" + sqlString("ALTER TABLE "+d.ident(table)+" DROP CONSTRAINT ") + " + QUOTENAME(@df); " +
 		"EXEC sp_executesql @sql; END"}
 }
 

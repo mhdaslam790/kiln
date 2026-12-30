@@ -16,6 +16,7 @@ package schema
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // ColumnType is an abstract column type; each dialect maps it to a concrete type.
@@ -279,16 +280,24 @@ func (s *Schema) DeleteSoftDeleted(table string) {
 
 func (s *Schema) Exec(sql string, args ...any) { s.add(Exec{SQL: sql, Args: args}) }
 
+// ForeignKeyName derives a conventional foreign key name: "fk_t_col", or
+// "fk_s_t_col" for the schema-qualified table "s.t".
+func ForeignKeyName(table, column string) string { return "fk_" + nameBase(table) + "_" + column }
+
+// nameBase is a table name as the start of a derived name: "s.t" is "s_t".
+func nameBase(table string) string { return strings.ReplaceAll(table, ".", "_") }
+
 // Do runs Go code inside the migration's transaction (data migrations).
 func (s *Schema) Do(fn func(ctx context.Context, tx Executor) error) { s.add(Do{Fn: fn}) }
 
-// IndexName derives a conventional index name.
+// IndexName derives a conventional index name. A schema-qualified table
+// gives "idx_s_t_col": the name of an index or constraint can't hold a dot.
 func IndexName(table string, columns []string, unique bool) string {
 	prefix := "idx_"
 	if unique {
 		prefix = "uniq_"
 	}
-	n := prefix + table
+	n := prefix + nameBase(table)
 	for _, c := range columns {
 		n += "_" + c
 	}

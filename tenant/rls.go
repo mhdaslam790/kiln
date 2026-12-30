@@ -70,7 +70,7 @@ func (p *rlsPlugin) AfterBegin(ctx context.Context, tx *sql.Tx) error {
 // too, so the app sees it even when it owns the tables.
 func RLSPolicy(table, column string) (up, down []string) {
 	d := dialect.Postgres()
-	t, c := d.Quote(table), d.Quote(column)
+	t, c := d.QuoteName(table), d.QuoteName(column)
 	pred := fmt.Sprintf("%s::text = current_setting('%s', true)", c, SettingTenant)
 	up = []string{
 		"ALTER TABLE " + t + " ENABLE ROW LEVEL SECURITY",

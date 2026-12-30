@@ -176,7 +176,7 @@ func (m *Migrator) hasMeta(ctx context.Context) bool {
 		File string `db:"file"`
 	}
 	d := m.db.Dialect()
-	m.meta = m.db.Query(ctx, &rows, "SELECT "+d.Quote("file")+" FROM "+d.Quote(m.table)+" WHERE "+d.Quote("checksum")+" = 'x' AND 1 = 0") == nil
+	m.meta = m.db.Query(ctx, &rows, "SELECT "+d.QuoteName("file")+" FROM "+d.QuoteName(m.table)+" WHERE "+d.QuoteName("checksum")+" = 'x' AND 1 = 0") == nil
 	return m.meta
 }
 
@@ -202,7 +202,7 @@ func (m *Migrator) upgradeTable(ctx context.Context) (map[int64]appliedRow, erro
 		return nil, err
 	}
 	d := m.db.Dialect()
-	update := "UPDATE " + d.Quote(m.table) + " SET " + d.Quote("file") + " = ?, " + d.Quote("checksum") + " = ? WHERE version = ?"
+	update := "UPDATE " + d.QuoteName(m.table) + " SET " + d.QuoteName("file") + " = ?, " + d.QuoteName("checksum") + " = ? WHERE version = ?"
 	for _, mg := range m.list {
 		r, ok := done[mg.Version]
 		if !ok || r.Checksum != "" {
@@ -235,10 +235,10 @@ func (m *Migrator) applied(ctx context.Context) (map[int64]appliedRow, error) {
 	if m.hasMeta(ctx) {
 		// FILE is reserved in SQL Server: always quote the new columns.
 		d := m.db.Dialect()
-		f, c := d.Quote("file"), d.Quote("checksum")
+		f, c := d.QuoteName("file"), d.QuoteName("checksum")
 		cols += ", COALESCE(" + f + ", '') AS " + f + ", COALESCE(" + c + ", '') AS " + c
 	}
-	err := m.db.Query(ctx, &rows, "SELECT "+cols+" FROM "+m.db.Dialect().Quote(m.table))
+	err := m.db.Query(ctx, &rows, "SELECT "+cols+" FROM "+m.db.Dialect().QuoteName(m.table))
 	if err != nil {
 		return nil, err
 	}
@@ -491,13 +491,13 @@ func (m *Migrator) run(ctx context.Context, mg Migration, up bool) error {
 			return err
 		}
 		d := m.db.Dialect()
-		tbl := d.Quote(m.table)
+		tbl := d.QuoteName(m.table)
 		if up {
 			sum, err := m.checksum(mg)
 			if err != nil {
 				return err
 			}
-			_, err = m.db.Exec(ctx, "INSERT INTO "+tbl+" (version, name, applied_at, "+d.Quote("file")+", "+d.Quote("checksum")+") VALUES (?, ?, ?, ?, ?)",
+			_, err = m.db.Exec(ctx, "INSERT INTO "+tbl+" (version, name, applied_at, "+d.QuoteName("file")+", "+d.QuoteName("checksum")+") VALUES (?, ?, ?, ?, ?)",
 				mg.Version, mg.Name, time.Now().UTC(), mg.File, sum)
 			return err
 		}

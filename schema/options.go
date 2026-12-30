@@ -68,7 +68,7 @@ func newFK(table string, cols []string, refTable string, refCols []string, opts 
 		o(&fk)
 	}
 	if fk.Name == "" {
-		fk.Name = "fk_" + table + "_" + cols[0]
+		fk.Name = ForeignKeyName(table, cols[0])
 	}
 	return fk
 }
@@ -108,7 +108,7 @@ func newRef(table, column, refTable string, opts []RefOption) (Column, ForeignKe
 		o.applyRef(&col, &fk)
 	}
 	if fk.Name == "" {
-		fk.Name = "fk_" + table + "_" + column
+		fk.Name = ForeignKeyName(table, column)
 	}
 	return col, fk
 }

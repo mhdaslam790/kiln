@@ -230,7 +230,7 @@ func buildState(cols []colRow, idx []idxRow, fks []fkRow) *schema.State {
 		}
 		name := r.Name
 		if name == "" {
-			name = "fk_" + r.Table + "_" + r.Column
+			name = schema.ForeignKeyName(r.Table, r.Column)
 		}
 		t.ForeignKeys = append(t.ForeignKeys, schema.ForeignKey{
 			Name: name, Columns: []string{r.Column}, RefTable: r.RefTable, RefColumns: []string{r.RefColumn},
@@ -395,7 +395,7 @@ func inspectSQLite(ctx context.Context, db *orm.DB) ([]colRow, []idxRow, []fkRow
 	var idx []idxRow
 	var fks []fkRow
 	for _, t := range tables {
-		qt := db.Dialect().Quote(t.Name)
+		qt := db.Dialect().QuoteName(t.Name)
 		var info []struct {
 			CID     int64   `db:"cid"`
 			Name    string  `db:"name"`
@@ -435,7 +435,7 @@ func inspectSQLite(ctx context.Context, db *orm.DB) ([]colRow, []idxRow, []fkRow
 				Seq  int64  `db:"seqno"`
 				Name string `db:"name"`
 			}
-			if err := db.Query(ctx, &info, "PRAGMA index_info("+db.Dialect().Quote(ix.Name)+")"); err != nil {
+			if err := db.Query(ctx, &info, "PRAGMA index_info("+db.Dialect().QuoteName(ix.Name)+")"); err != nil {
 				return nil, nil, nil, err
 			}
 			name := ix.Name
@@ -483,7 +483,7 @@ func sqliteFKName(createSQL, col, table string) string {
 			return m[1]
 		}
 	}
-	return "fk_" + table + "_" + col
+	return schema.ForeignKeyName(table, col)
 }
 
 // ---- PostgreSQL -------------------------------------------------------------------

@@ -31,7 +31,7 @@ type Post struct {
 
 | Rule | |
 |---|---|
-| Table name | snake_case plural of the type (`BlogPost` → `blog_posts`), or a `TableName() string` method |
+| Table name | snake_case plural of the type (`BlogPost` → `blog_posts`), or a `TableName() string` method; it may name a schema (`"billing.invoices"`) |
 | Column name | snake_case of the field (`AvatarURL` → `avatar_url`), or `db:"name"` |
 | Primary key | the `ID` field, or fields tagged `primary`. Several `primary` fields make a composite key. |
 | `db` tag options | `primary`, `auto` / `noauto` (auto-increment), `json`, `readonly`, `omitempty`; `db:"-"` skips the field |
@@ -107,8 +107,11 @@ column, in filters, `Select`, `Sort`, `Group` and `Having`. So
 `display name`): kiln quotes them, so a `?sort=` parameter can't inject SQL, and an unknown
 name is an error. Check user input against your own list of sortable columns anyway, so users
 can't sort by columns you don't want exposed. Filter field names may be expressions
-(`q.Gt("COUNT(*)", 5)`), so never build those from user input, and a column whose name has a
-space can't be filtered by name (use `q.Expr`). `Update` of a row that no longer exists writes nothing and returns nil. Add a
+(`q.Gt("COUNT(*)", 5)`), so never build those from user input. For the same reason, a column
+whose name has a space, a quote, a bracket or a parenthesis (`display name`, `it's`) can't be
+named in a filter, `Select`, `Group` or an index's columns; use `q.Expr` with the name quoted.
+Everywhere else kiln quotes such names: the model's reads and writes, `Sort`, `Set` and
+migrations, as well as reserved words (`user`, `order`) and mixed case (`UserID`). `Update` of a row that no longer exists writes nothing and returns nil. Add a
 `db:"version,lock"` field to get `ErrStale` instead.
 
 Write `?` placeholders in `Expr` and raw SQL. They are converted to `$1`/`@p1` per dialect

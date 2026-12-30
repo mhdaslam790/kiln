@@ -321,7 +321,7 @@ func TestCompositeKeyAndIfNotExists(t *testing.T) {
 	})
 	check(t, "composite", got, want{
 		KindPostgres: `CREATE TABLE IF NOT EXISTS "tags_posts" ("tag_id" BIGINT, "post_id" BIGINT, PRIMARY KEY ("tag_id", "post_id"))`,
-		KindMSSQL:    `IF OBJECT_ID('tags_posts', 'U') IS NULL CREATE TABLE [tags_posts] ([tag_id] BIGINT, [post_id] BIGINT, PRIMARY KEY ([tag_id], [post_id]))`,
+		KindMSSQL:    `IF OBJECT_ID('[tags_posts]', 'U') IS NULL CREATE TABLE [tags_posts] ([tag_id] BIGINT, [post_id] BIGINT, PRIMARY KEY ([tag_id], [post_id]))`,
 	})
 }
 
@@ -348,11 +348,11 @@ ALTER TABLE "people" ALTER COLUMN "age" TYPE BIGINT, ALTER COLUMN "age" SET NOT 
 		KindMySQL:  "ALTER TABLE `users` ADD COLUMN `nickname` VARCHAR(255) DEFAULT 'anon';\nALTER TABLE `users` RENAME COLUMN `name` TO `full_name`;\nALTER TABLE `users` DROP COLUMN `legacy`;\nRENAME TABLE `users` TO `people`;\nCREATE UNIQUE INDEX `uniq_people_email` ON `people` (`email`);\nDROP INDEX `uniq_people_email` ON `people`;\nALTER TABLE `people` MODIFY COLUMN `age` BIGINT NOT NULL",
 		KindSQLite: "ALTER TABLE `users` ADD COLUMN `nickname` VARCHAR(255) DEFAULT 'anon';\nALTER TABLE `users` RENAME COLUMN `name` TO `full_name`;\nALTER TABLE `users` DROP COLUMN `legacy`;\nALTER TABLE `users` RENAME TO `people`;\nCREATE UNIQUE INDEX IF NOT EXISTS `uniq_people_email` ON `people` (`email`);\nDROP INDEX `uniq_people_email`;\nERR: dialect: SQLite cannot change a column; recreate the table",
 		KindMSSQL: `ALTER TABLE [users] ADD [nickname] NVARCHAR(255) DEFAULT 'anon';
-EXEC sp_rename 'users.name', 'full_name', 'COLUMN';
+EXEC sp_rename '[users].[name]', 'full_name', 'COLUMN';
 DECLARE @df sysname, @sql nvarchar(max); SELECT @df = dc.name FROM sys.default_constraints dc JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id WHERE dc.parent_object_id = OBJECT_ID('[users]') AND c.name = 'legacy'; IF @df IS NOT NULL BEGIN SET @sql = N'ALTER TABLE [users] DROP CONSTRAINT ' + QUOTENAME(@df); EXEC sp_executesql @sql; END;
 ALTER TABLE [users] DROP COLUMN [legacy];
-EXEC sp_rename 'users', 'people';
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'uniq_people_email' AND object_id = OBJECT_ID('people')) CREATE UNIQUE INDEX [uniq_people_email] ON [people] ([email]);
+EXEC sp_rename '[users]', 'people';
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'uniq_people_email' AND object_id = OBJECT_ID('[people]')) CREATE UNIQUE INDEX [uniq_people_email] ON [people] ([email]);
 DROP INDEX [uniq_people_email] ON [people];
 DECLARE @df sysname, @sql nvarchar(max); SELECT @df = dc.name FROM sys.default_constraints dc JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id WHERE dc.parent_object_id = OBJECT_ID('[people]') AND c.name = 'age'; IF @df IS NOT NULL BEGIN SET @sql = N'ALTER TABLE [people] DROP CONSTRAINT ' + QUOTENAME(@df); EXEC sp_executesql @sql; END;
 ALTER TABLE [people] ALTER COLUMN [age] BIGINT NOT NULL`,
