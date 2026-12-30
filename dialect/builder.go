@@ -611,6 +611,18 @@ func (b *buf) selectQuery(qq q.Query) error {
 			b.w(d.Quote(f))
 		}
 	}
+	// MySQL and SQL Server have no NULLS LAST, so a NullsLarge sort orders
+	// by a CASE first. With DISTINCT an ORDER BY term must be selected
+	// (SQL Server), so the CASE is selected under an alias and ordered by
+	// that; it depends on a selected column only, so the rows stay distinct.
+	nullsAlias := qq.IsDistinct && (d.kind == KindMySQL || d.kind == KindMSSQL)
+	if nullsAlias {
+		for i, s := range qq.Sorts {
+			if s.NullsLarge {
+				b.w(", ", nullsCase(d, s.Field), " AS ", d.ident(nullsName(i)))
+			}
+		}
+	}
 	b.w(" FROM ", d.Quote(qq.Table))
 	if qq.Lock && d.kind == KindMSSQL {
 		b.w(" WITH (UPDLOCK, ROWLOCK)")
@@ -652,10 +664,22 @@ func (b *buf) selectQuery(qq q.Query) error {
 			if s.Desc {
 				dir = " DESC"
 			}
-			if s.NullsLarge { // portable: no NULLS FIRST/LAST in MySQL or SQL Server
-				b.w("CASE WHEN ", d.ident(s.Field), " IS NULL THEN 1 ELSE 0 END", dir, ", ")
+			switch {
+			case !s.NullsLarge:
+				b.w(d.ident(s.Field), dir)
+			case d.kind == KindPostgres || d.kind == KindSQLite:
+				// Native, and valid with DISTINCT. SQLite has it since 3.30
+				// (kiln needs 3.35 for RETURNING).
+				nulls := " NULLS LAST"
+				if s.Desc {
+					nulls = " NULLS FIRST"
+				}
+				b.w(d.ident(s.Field), dir, nulls)
+			case nullsAlias:
+				b.w(d.ident(nullsName(i)), dir, ", ", d.ident(s.Field), dir)
+			default:
+				b.w(nullsCase(d, s.Field), dir, ", ", d.ident(s.Field), dir)
 			}
-			b.w(d.ident(s.Field), dir)
 		}
 	}
 	switch {
@@ -695,6 +719,15 @@ func (b *buf) selectQuery(qq q.Query) error {
 	}
 	return nil
 }
+
+// nullsCase is 1 for a NULL field and 0 otherwise: ordering by it first
+// puts NULLs after every value.
+func nullsCase(d *sqlDialect, field string) string {
+	return "CASE WHEN " + d.ident(field) + " IS NULL THEN 1 ELSE 0 END"
+}
+
+// nullsName is the alias of sort term i's nullsCase in a DISTINCT select.
+func nullsName(i int) string { return "kiln_nulls_" + strconv.Itoa(i) }
 
 // ---- insert / update / delete --------------------------------------------
 

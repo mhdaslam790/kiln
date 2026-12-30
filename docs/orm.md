@@ -109,6 +109,13 @@ column, in filters, `Select`, `Sort`, `Group` and `Having`. So
 `users.id`, even though `posts` has an `id` too. To use the joined table's column, qualify it
 (`posts.id`). Names that only the joined table has (`title`) and expressions are left as written.
 
+A join repeats the main record once per matching row. Add `q.Distinct()` to get each record
+once: `users.FindAll(ctx, q.Join("posts", ...), q.Distinct())` returns each user who has
+posts once, and `Count`, `Paginate`, `Iter`, `Each` and `Cursor` count and walk the same
+records. With `Distinct`, every `Sort` field must be selected; that's a PostgreSQL and SQL
+Server rule. Selecting the whole model always satisfies it, but `Select("name")` with
+`Sort("email")` doesn't.
+
 `Sort` fields and `Set` targets are always column names (`name`, `users.name`, even
 `display name`), and so is `q.F` (`q.Eq("a", q.F("b"))`): kiln quotes them, so a `?sort=`
 parameter can't inject SQL, and an unknown

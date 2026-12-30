@@ -401,6 +401,12 @@ func (db *DB) count(ctx context.Context, qq q.Query) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(qq.Joins) > 0 && len(qq.Fields) == 0 && qq.RawSQL == "" {
+		// Count the rows FindAll returns: the main table's columns. With
+		// q.Distinct, SELECT DISTINCT * would tell rows apart by the joined
+		// tables' columns too (and MySQL refuses the duplicate names).
+		qq.Fields = []string{ownColumns(qq.Table)}
+	}
 	st, err := db.dialect.Count(qq)
 	if err != nil {
 		return 0, err
