@@ -95,6 +95,42 @@ func TestEmptyIn(t *testing.T) {
 	check(t, "empty in", got, want{KindSQLite: "SELECT * FROM `t` WHERE 1=0"})
 }
 
+// A nil in an In list means IS NULL, as with Eq; in a NotIn list, IS NOT
+// NULL. Left in the list, it would make NOT IN match no row at all.
+func TestInWithNull(t *testing.T) {
+	cases := []struct {
+		f    q.Filter
+		sql  string
+		args []any
+	}{
+		{q.In("a", 1, nil, 2), "SELECT * FROM `t` WHERE (`a` IN (?, ?) OR `a` IS NULL)", []any{1, 2}},
+		{q.In("a", nil, 1), "SELECT * FROM `t` WHERE (`a` IN (?) OR `a` IS NULL)", []any{1}},
+		{q.NotIn("a", 1, nil), "SELECT * FROM `t` WHERE (`a` NOT IN (?) AND `a` IS NOT NULL)", []any{1}},
+		{q.In("a", nil), "SELECT * FROM `t` WHERE `a` IS NULL", nil},
+		{q.NotIn("a", nil, nil), "SELECT * FROM `t` WHERE `a` IS NOT NULL", nil},
+		{q.NotIn("a"), "SELECT * FROM `t` WHERE 1=1", nil},
+		{q.In("a", 1, 2), "SELECT * FROM `t` WHERE `a` IN (?, ?)", []any{1, 2}},
+	}
+	for _, c := range cases {
+		got, args := selectAll(t, q.From("t").Where(c.f))
+		if got[KindSQLite] != c.sql || len(args[KindSQLite]) != len(c.args) {
+			t.Errorf("%#v\n got: %s %v\nwant: %s %v", c.f, got[KindSQLite], args[KindSQLite], c.sql, c.args)
+			continue
+		}
+		for i := range c.args {
+			if args[KindSQLite][i] != c.args[i] {
+				t.Errorf("%#v: args %v, want %v", c.f, args[KindSQLite], c.args)
+			}
+		}
+	}
+	// The caller's list is not changed.
+	vs := []any{1, nil, 2}
+	selectAll(t, q.From("t").Where(q.In("a", vs...)))
+	if vs[1] != nil || vs[2] != 2 {
+		t.Fatalf("list changed: %v", vs)
+	}
+}
+
 func TestOffsetWithoutLimit(t *testing.T) {
 	got, _ := selectAll(t, q.From("t").Offset(5))
 	check(t, "offset", got, want{

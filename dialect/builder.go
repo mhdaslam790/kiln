@@ -329,7 +329,16 @@ func (b *buf) cond(c q.Cond) error {
 				return b.value(sub)
 			}
 		}
-		if len(c.Values) == 0 {
+		vs, hasNull := withoutNull(c.Values)
+		switch {
+		case len(vs) == 0 && hasNull:
+			if not {
+				b.w(field, " IS NOT NULL")
+			} else {
+				b.w(field, " IS NULL")
+			}
+			return nil
+		case len(vs) == 0:
 			if not {
 				b.w("1=1")
 			} else {
@@ -337,12 +346,17 @@ func (b *buf) cond(c q.Cond) error {
 			}
 			return nil
 		}
+		// A NULL in the list never compares equal, and makes NOT IN match
+		// nothing at all; it means IS NULL instead, as with Eq and Ne.
+		if hasNull {
+			b.w("(")
+		}
 		b.w(field)
 		if not {
 			b.w(" NOT")
 		}
 		b.w(" IN (")
-		for i, v := range c.Values {
+		for i, v := range vs {
 			if i > 0 {
 				b.w(", ")
 			}
@@ -351,6 +365,13 @@ func (b *buf) cond(c q.Cond) error {
 			}
 		}
 		b.w(")")
+		if hasNull {
+			if not {
+				b.w(" AND ", field, " IS NOT NULL)")
+			} else {
+				b.w(" OR ", field, " IS NULL)")
+			}
+		}
 		return nil
 	}
 	if c.Value == nil {
@@ -369,6 +390,24 @@ func (b *buf) cond(c q.Cond) error {
 	}
 	b.w(field, op)
 	return b.value(c.Value)
+}
+
+// withoutNull returns vs without its nil values, and whether it had any.
+// It allocates only when there is one to take out.
+func withoutNull(vs []any) ([]any, bool) {
+	for i, v := range vs {
+		if v != nil {
+			continue
+		}
+		out := append([]any(nil), vs[:i]...)
+		for _, v := range vs[i+1:] {
+			if v != nil {
+				out = append(out, v)
+			}
+		}
+		return out, true
+	}
+	return vs, false
 }
 
 // ---- select ---------------------------------------------------------------
