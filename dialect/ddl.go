@@ -422,6 +422,11 @@ func (d *sqlDialect) literal(v any) (string, error) {
 	case schema.Raw:
 		return string(x), nil
 	case string:
+		if d.kind == KindMySQL {
+			// MySQL reads a backslash in a string as an escape: C:\temp\
+			// would end the string early, and a\nb would store a newline.
+			x = strings.ReplaceAll(x, `\`, `\\`)
+		}
 		return sqlString(x), nil
 	case bool:
 		if d.kind == KindSQLite || d.kind == KindMSSQL {
