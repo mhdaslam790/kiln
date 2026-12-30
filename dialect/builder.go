@@ -2,8 +2,10 @@ package dialect
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -374,7 +376,7 @@ func (b *buf) cond(c q.Cond) error {
 		}
 		return nil
 	}
-	if c.Value == nil {
+	if isNull(c.Value) {
 		switch c.Op {
 		case q.OpEq:
 			b.w(field, " IS NULL")
@@ -396,18 +398,50 @@ func (b *buf) cond(c q.Cond) error {
 // It allocates only when there is one to take out.
 func withoutNull(vs []any) ([]any, bool) {
 	for i, v := range vs {
-		if v != nil {
+		if !isNull(v) {
 			continue
 		}
 		out := append([]any(nil), vs[:i]...)
 		for _, v := range vs[i+1:] {
-			if v != nil {
+			if !isNull(v) {
 				out = append(out, v)
 			}
 		}
 		return out, true
 	}
 	return vs, false
+}
+
+// isNull reports whether v is sent as NULL: nil, a nil pointer, or a
+// driver.Valuer whose value is nil (sql.NullString{}, an invalid
+// sql.Null[T], a nil array). Compared with =, NULL matches no row, so Eq and
+// In turn it into IS NULL. A Valuer is asked only if it is a struct or a nil
+// slice or map: those are cheap to ask, and other kinds are never NULL.
+func isNull(v any) bool {
+	switch v.(type) {
+	case nil:
+		return true
+	case string, int, int64, int32, bool, float64, []byte, time.Time, q.Query, q.F:
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer:
+		return rv.IsNil()
+	case reflect.Struct:
+	case reflect.Slice, reflect.Map:
+		if !rv.IsNil() {
+			return false
+		}
+	default:
+		return false
+	}
+	dv, ok := v.(driver.Valuer)
+	if !ok {
+		return false
+	}
+	x, err := dv.Value()
+	return err == nil && x == nil
 }
 
 // ---- select ---------------------------------------------------------------
