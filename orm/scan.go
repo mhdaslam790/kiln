@@ -332,7 +332,9 @@ func scanInto(ctx context.Context, rows *sql.Rows, dst any) error {
 	ev := rv.Elem()
 	et := ev.Type()
 
-	if et.Kind() == reflect.Slice && et != reflect.TypeOf([]byte(nil)) {
+	// A slice is one row per element, except bytes ([]byte, json.RawMessage
+	// and other named byte slices), which are one value.
+	if et.Kind() == reflect.Slice && et.Elem().Kind() != reflect.Uint8 {
 		elem := et.Elem()
 		base := elem
 		if base.Kind() == reflect.Pointer {
@@ -354,7 +356,7 @@ func scanInto(ctx context.Context, rows *sql.Rows, dst any) error {
 		out := reflect.MakeSlice(et, 0, 8)
 		for rows.Next() {
 			p := reflect.New(elem)
-			if err := rows.Scan(scalarDest(p.Interface())); err != nil {
+			if err := scanScalar(rows, p.Interface()); err != nil {
 				return err
 			}
 			out = reflect.Append(out, p.Elem())
@@ -390,10 +392,48 @@ func scanInto(ctx context.Context, rows *sql.Rows, dst any) error {
 		}
 		return ErrNotFound
 	}
-	if err := rows.Scan(scalarDest(dst)); err != nil {
+	if err := scanScalar(rows, dst); err != nil {
 		return err
 	}
 	return rows.Err()
+}
+
+// scanScalar scans the row's one column into p (a pointer). A NULL gives
+// the zero value, as it does in a struct field: database/sql refuses NULL
+// for a string, number or bool, so after a failed scan the column is read
+// again through a **T, which takes NULL. Any other error is returned as
+// is. Pointers and sql.Scanner types handle NULL themselves.
+//
+// A named byte slice (json.RawMessage) is read through a []byte, which
+// database/sql fills from text too, as in a struct field.
+func scanScalar(rows *sql.Rows, p any) error {
+	v := reflect.ValueOf(p).Elem()
+	scanner := reflect.PointerTo(v.Type()).Implements(scannerType)
+	if v.Kind() == reflect.Slice && v.Type() != bytesType && !scanner {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if raw == nil {
+			v.SetZero()
+		} else {
+			v.Set(reflect.ValueOf(raw).Convert(v.Type()))
+		}
+		return nil
+	}
+	err := rows.Scan(scalarDest(p))
+	if err == nil {
+		return nil
+	}
+	if k := v.Kind(); k == reflect.Pointer || k == reflect.Interface || scanner {
+		return err
+	}
+	h := reflect.New(reflect.PointerTo(v.Type()))
+	if rows.Scan(h.Interface()) != nil || !h.Elem().IsNil() {
+		return err
+	}
+	v.SetZero()
+	return nil
 }
 
 // assignSlice stores items ([]T) into dst ([]T or []*T).
