@@ -661,7 +661,13 @@ func (b *buf) selectQuery(qq q.Query) error {
 	switch {
 	case d.kind == KindMSSQL:
 		if qq.OffsetN > 0 {
-			if len(qq.Sorts) == 0 {
+			// OFFSET needs an ORDER BY. With DISTINCT every ORDER BY term
+			// must be selected, so order by the first selected column.
+			switch {
+			case len(qq.Sorts) > 0:
+			case qq.IsDistinct:
+				b.w(" ORDER BY 1")
+			default:
 				b.w(" ORDER BY (SELECT NULL)")
 			}
 			b.w(" OFFSET ", strconv.Itoa(qq.OffsetN), " ROWS")

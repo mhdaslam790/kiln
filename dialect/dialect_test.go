@@ -139,6 +139,12 @@ func TestOffsetWithoutLimit(t *testing.T) {
 		KindSQLite:   "SELECT * FROM `t` LIMIT -1 OFFSET 5",
 		KindMSSQL:    `SELECT * FROM [t] ORDER BY (SELECT NULL) OFFSET 5 ROWS`,
 	})
+	// SQL Server refuses an ORDER BY term that isn't selected in a
+	// DISTINCT select, (SELECT NULL) too: order by the first column.
+	got, _ = selectAll(t, q.From("t").Select("a").Distinct().Offset(5).Limit(2))
+	check(t, "distinct offset", got, want{
+		KindMSSQL: `SELECT DISTINCT [a] FROM [t] ORDER BY 1 OFFSET 5 ROWS FETCH NEXT 2 ROWS ONLY`,
+	})
 }
 
 func TestCount(t *testing.T) {
