@@ -62,7 +62,8 @@
   dialect, and reads the generated key back (`RETURNING` on PostgreSQL/SQLite, `OUTPUT INSERTED`
   on SQL Server, `LastInsertId` on MySQL). It then runs `AfterInsert`. If an After-hook fails,
   the write is rolled back.
-- **Preload** loads associations with one `IN (...)` query per level, never one query per row.
+- **Preload** loads associations with one `IN (...)` query per level, never one query per row
+  (split into several when the keys are over the database's parameter limit).
 - **Migrations.** The runner takes a database-wide lock, so two app instances starting at once
   don't both migrate (PostgreSQL advisory lock, MySQL `GET_LOCK`, SQL Server
   `sp_getapplock`, and on SQLite a row in `kiln_migrate_lock`, taken over after 10 minutes
