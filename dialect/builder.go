@@ -201,48 +201,140 @@ func (b *buf) reserve(n, bytes int) {
 
 func (b *buf) stmt() Stmt { return Stmt{SQL: b.sb.String(), Args: b.args} }
 
-// raw copies a SQL fragment, turning each '?' outside of quotes into a
-// placeholder and appending args. '??' yields a literal '?'.
+// raw copies a SQL fragment, turning each '?' into a placeholder and
+// appending args. '??' yields a literal '?'. A '?' inside a string, a quoted
+// name or a comment is text, by the database's own rules (see opaque).
 func (b *buf) raw(sql string, args []any, check bool) error {
-	n := 0
-	var quote byte
+	n, from := 0, 0 // from: start of the text not yet copied
 	for i := 0; i < len(sql); i++ {
 		c := sql[i]
-		if quote != 0 {
-			b.sb.WriteByte(c)
-			if c == quote {
-				quote = 0
-			}
+		if !rawSpecial[c] {
 			continue
 		}
-		switch c {
-		case '\'', '"', '`':
-			quote = c
-			b.sb.WriteByte(c)
-		case '?':
-			if i+1 < len(sql) && sql[i+1] == '?' {
-				b.sb.WriteByte('?')
-				i++
-				continue
-			}
-			if check {
-				if n >= len(args) {
-					return fmt.Errorf("dialect: not enough arguments for %q", sql)
-				}
-				b.arg(args[n])
-			} else {
-				b.args = append(b.args, nil)
-				b.sb.WriteString(b.d.placeholder(len(b.args)))
-			}
-			n++
-		default:
-			b.sb.WriteByte(c)
+		if j := b.d.opaque(sql, i); j > i {
+			i = j - 1
+			continue
 		}
+		if c == '$' && check && b.d.kind == KindPostgres && i+1 < len(sql) && sql[i+1] >= '0' && sql[i+1] <= '9' &&
+			(i == 0 || !identByte(sql[i-1])) {
+			// kiln numbers the arguments itself: a $1 here would name
+			// whichever argument came first in the whole statement.
+			return fmt.Errorf("dialect: write ? placeholders, not $%c, in %q", sql[i+1], sql)
+		}
+		if c != '?' {
+			continue
+		}
+		b.sb.WriteString(sql[from:i])
+		if i+1 < len(sql) && sql[i+1] == '?' {
+			b.sb.WriteByte('?')
+			i++
+			from = i + 1
+			continue
+		}
+		from = i + 1
+		if check {
+			if n >= len(args) {
+				return fmt.Errorf("dialect: not enough arguments for %q", sql)
+			}
+			b.arg(args[n])
+		} else {
+			b.args = append(b.args, nil)
+			b.sb.WriteString(b.d.placeholder(len(b.args)))
+		}
+		n++
 	}
+	b.sb.WriteString(sql[from:])
 	if check && n != len(args) {
 		return fmt.Errorf("dialect: %d placeholders but %d arguments in %q", n, len(args), sql)
 	}
 	return nil
+}
+
+// rawSpecial marks the bytes raw must look at: '?' and those that can open
+// something opaque. Every other byte is copied as is.
+var rawSpecial = [256]bool{'?': true, '\'': true, '"': true, '`': true, '[': true, '-': true, '#': true, '/': true, '$': true}
+
+// opaque returns the end of the string, quoted name or comment that starts
+// at sql[i], or i if none does. Nothing in one is a placeholder:
+//   - 'strings', "names" and `names`, with a doubled quote inside; on MySQL
+//     a backslash escapes the next character, and on PostgreSQL in E'...'
+//   - -- comments to the end of the line (on MySQL, "--" then a space, as
+//     there "a--b" is a minus a minus), # comments on MySQL, /* comments */
+//   - $$...$$ and $tag$...$tag$ on PostgreSQL; [names] on SQL Server
+//
+// Left open at the end, it runs to the end of sql, as the database reads it.
+func (d *sqlDialect) opaque(sql string, i int) int {
+	c := sql[i]
+	next := byte(0)
+	if i+1 < len(sql) {
+		next = sql[i+1]
+	}
+	switch {
+	case c == '\'' || c == '"' || c == '`':
+		esc := d.kind == KindMySQL ||
+			(d.kind == KindPostgres && c == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !identByte(sql[i-2])))
+		for j := i + 1; j < len(sql); j++ {
+			switch {
+			case esc && sql[j] == '\\':
+				j++
+			case sql[j] == c:
+				return j + 1 // a doubled quote reads as two strings, which is the same
+			}
+		}
+		return len(sql)
+	case c == '[' && d.kind == KindMSSQL:
+		for j := i + 1; j < len(sql); j++ {
+			if sql[j] == ']' {
+				if j+1 < len(sql) && sql[j+1] == ']' {
+					j++
+					continue
+				}
+				return j + 1
+			}
+		}
+		return len(sql)
+	case c == '-' && next == '-':
+		if d.kind == KindMySQL && i+2 < len(sql) && !isSpace(sql[i+2]) {
+			return i
+		}
+		return lineEnd(sql, i)
+	case c == '#' && d.kind == KindMySQL:
+		return lineEnd(sql, i)
+	case c == '/' && next == '*':
+		if j := strings.Index(sql[i+2:], "*/"); j >= 0 {
+			return i + 2 + j + 2
+		}
+		return len(sql)
+	case c == '$' && d.kind == KindPostgres && (i == 0 || !identByte(sql[i-1])):
+		j := i + 1
+		for j < len(sql) && sql[j] != '$' && identByte(sql[j]) && (j > i+1 || sql[j] < '0' || sql[j] > '9') {
+			j++
+		}
+		if j >= len(sql) || sql[j] != '$' {
+			return i // $1, or a $ that opens nothing
+		}
+		tag := sql[i : j+1]
+		if k := strings.Index(sql[j+1:], tag); k >= 0 {
+			return j + 1 + k + len(tag)
+		}
+		return len(sql)
+	}
+	return i
+}
+
+func lineEnd(sql string, i int) int {
+	if j := strings.IndexByte(sql[i:], '\n'); j >= 0 {
+		return i + j + 1
+	}
+	return len(sql)
+}
+
+func identByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
 }
 
 // ---- filters --------------------------------------------------------------
