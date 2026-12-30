@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
+	"strconv"
 	"sync"
 	"time"
 	"unsafe"
@@ -170,8 +172,10 @@ func (p *scanPlan) newScanner() *structScanner {
 			c.holder = new(nullTime)
 		case skString:
 			c.holder = new(sql.NullString)
-		case skInt, skUint:
+		case skInt:
 			c.holder = new(sql.NullInt64)
+		case skUint:
+			c.holder = new(nullUint)
 		case skFloat:
 			c.holder = new(sql.NullFloat64)
 		case skBool:
@@ -202,6 +206,8 @@ func (s *structScanner) release() {
 			*h = sql.NullString{}
 		case *nullTime:
 			*h = nullTime{}
+		case *nullUint:
+			*h = nullUint{}
 		}
 		if c.kind == skDirect {
 			s.dests[i] = nil
@@ -259,11 +265,14 @@ func (s *structScanner) scan(rows *sql.Rows, dst reflect.Value) error {
 			}
 			target.SetInt(v)
 		case skUint:
-			v := c.holder.(*sql.NullInt64).Int64
-			if v < 0 || target.OverflowUint(uint64(v)) {
-				return fmt.Errorf("orm: column %s: value %d overflows %s", c.f.Column, v, c.f.Type)
+			h := c.holder.(*nullUint)
+			if h.neg != 0 {
+				return fmt.Errorf("orm: column %s: value %d overflows %s", c.f.Column, h.neg, c.f.Type)
 			}
-			target.SetUint(uint64(v))
+			if target.OverflowUint(h.u) {
+				return fmt.Errorf("orm: column %s: value %d overflows %s", c.f.Column, h.u, c.f.Type)
+			}
+			target.SetUint(h.u)
 		case skFloat:
 			target.SetFloat(c.holder.(*sql.NullFloat64).Float64)
 		case skBool:
@@ -456,4 +465,56 @@ func fastOK(m *meta.Model, f *meta.Field, c *colPlan) bool {
 	off, ok := fieldOffset(m.Type, f.Index)
 	c.off = off
 	return ok
+}
+
+// nullUint reads an unsigned column into a uint field: the whole uint64
+// range (MySQL's BIGINT UNSIGNED comes as uint64 or as text above the
+// int64 range, which sql.NullInt64 refuses), NULL as 0, and a negative
+// value kept apart (neg) so it is reported as an overflow.
+type nullUint struct {
+	u   uint64
+	neg int64
+}
+
+func (n *nullUint) Scan(v any) error {
+	*n = nullUint{}
+	switch x := v.(type) {
+	case nil:
+	case int64:
+		if x < 0 {
+			n.neg = x
+		} else {
+			n.u = uint64(x)
+		}
+	case uint64:
+		n.u = x
+	case float64:
+		if x != math.Trunc(x) || x < math.MinInt64 || x >= 1<<64 {
+			return fmt.Errorf("orm: cannot read %v as an unsigned integer", x)
+		}
+		if x < 0 {
+			n.neg = int64(x)
+		} else {
+			n.u = uint64(x)
+		}
+	case []byte:
+		return n.parse(string(x))
+	case string:
+		return n.parse(x)
+	default:
+		return fmt.Errorf("orm: cannot read %T as an unsigned integer", v)
+	}
+	return nil
+}
+
+func (n *nullUint) parse(s string) error {
+	if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+		n.u = u
+		return nil
+	}
+	if i, err := strconv.ParseInt(s, 10, 64); err == nil && i < 0 {
+		n.neg = i
+		return nil
+	}
+	return fmt.Errorf("orm: cannot read %q as an unsigned integer", s)
 }

@@ -38,6 +38,16 @@ type Post struct {
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
 
+**Numbers** are read into any integer or float field. A value the field can't hold is an
+error, never a cut or wrapped value: 300 into an `int8`, or a negative into a `uint32`
+(`orm: column i8: value 300 overflows int8`). A `uint64` above the `int64` range needs an
+unsigned column, which only MySQL has (`schema.Unsigned()`). PostgreSQL, SQLite and SQL
+Server refuse to store it. A `Decimal` reads into `float64` (approximate) or `string`
+(exact, the digits the database returns). Use `string`, or a decimal type with its own
+`Scan`, for money. SQLite has no exact decimal type: it stores `1.5` in a `DECIMAL(20,0)`
+as 1.5, and reading that into an `int64` fails, where PostgreSQL and MySQL round it on
+write.
+
 **Times** are written and read in UTC on every database, with microseconds: a `time.Time`
 read back equals (`==`) the one written, whatever zone it was in, and `q.Eq("created_at",
 t)` finds it. kiln's own `created_at`/`updated_at` (and `db.Now()`) are cut to whole
