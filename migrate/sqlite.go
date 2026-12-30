@@ -175,14 +175,14 @@ func (m *Migrator) rebuild(ctx context.Context, table string, mutate func(t *sch
 	var common []string
 	for _, c := range t.Columns {
 		if oldCols[c.Name] {
-			common = append(common, d.Quote(c.Name))
+			common = append(common, d.QuoteName(c.Name))
 		}
 	}
 	list := strings.Join(common, ", ")
 	stmts = append(stmts,
-		dialect.Stmt{SQL: "INSERT INTO " + d.Quote(tmp) + " (" + list + ") SELECT " + list + " FROM " + d.Quote(table)},
-		dialect.Stmt{SQL: "DROP TABLE " + d.Quote(table)},
-		dialect.Stmt{SQL: "ALTER TABLE " + d.Quote(tmp) + " RENAME TO " + d.Quote(table)},
+		dialect.Stmt{SQL: "INSERT INTO " + d.QuoteName(tmp) + " (" + list + ") SELECT " + list + " FROM " + d.QuoteName(table)},
+		dialect.Stmt{SQL: "DROP TABLE " + d.QuoteName(table)},
+		dialect.Stmt{SQL: "ALTER TABLE " + d.QuoteName(tmp) + " RENAME TO " + d.QuoteName(table)},
 	)
 	for _, ix := range t.Indexes {
 		ix.Table = table
@@ -201,7 +201,7 @@ func (m *Migrator) rebuild(ctx context.Context, table string, mutate func(t *sch
 	var bad []struct {
 		Table string `db:"table"`
 	}
-	if err := m.db.Query(ctx, &bad, "PRAGMA foreign_key_check("+d.Quote(table)+")"); err != nil {
+	if err := m.db.Query(ctx, &bad, "PRAGMA foreign_key_check("+d.QuoteName(table)+")"); err != nil {
 		return err
 	}
 	if len(bad) > 0 {

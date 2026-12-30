@@ -148,7 +148,7 @@ func renderOp(op schema.Op) []string {
 		}
 		for _, fk := range o.ForeignKeys {
 			lines = append(lines, "\tt.ForeignKey("+args([]string{q(fk.Columns[0]), q(fk.RefTable), q(fk.RefColumns[0])},
-				fkOpts(fk, "fk_"+o.Name+"_"+fk.Columns[0]))+")")
+				fkOpts(fk, schema.ForeignKeyName(o.Name, fk.Columns[0])))+")")
 		}
 		return append(lines, "})")
 	case schema.DropTable:
@@ -165,7 +165,7 @@ func renderOp(op schema.Op) []string {
 			if c.Ref.RefColumns[0] != "id" {
 				opts = append(opts, "schema.RefColumn("+q(c.Ref.RefColumns[0])+")")
 			}
-			opts = append(opts, fkOpts(*c.Ref, "fk_"+o.Table+"_"+c.Name)...)
+			opts = append(opts, fkOpts(*c.Ref, schema.ForeignKeyName(o.Table, c.Name))...)
 			return []string{"s.AlterTable(" + q(o.Table) + ", func(a *schema.AlterTable) { a.References(" +
 				args([]string{q(c.Name), q(c.Ref.RefTable)}, opts) + ") })"}
 		}
@@ -182,7 +182,7 @@ func renderOp(op schema.Op) []string {
 		return []string{"s.ChangeColumn(" + args([]string{q(o.Table), q(o.Column.Name), typeConst[o.Column.Type]}, colOpts(o.Column, false)) + ")"}
 	case schema.AddForeignKey:
 		return []string{"s.AddForeignKey(" + args([]string{q(o.Table), q(o.Key.Columns[0]), q(o.Key.RefTable), q(o.Key.RefColumns[0])},
-			fkOpts(o.Key, "fk_"+o.Table+"_"+o.Key.Columns[0])) + ")"}
+			fkOpts(o.Key, schema.ForeignKeyName(o.Table, o.Key.Columns[0]))) + ")"}
 	case schema.DropForeignKey:
 		return []string{"s.DropForeignKey(" + q(o.Table) + ", " + q(o.Name) + ")"}
 	case schema.CreateIndex:

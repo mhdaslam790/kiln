@@ -40,6 +40,13 @@ func init() {
 | Indexes / keys | `CreateIndex`, `CreateUniqueIndex`, `DropIndex`, `DropIndexIfExists`, `AddForeignKey`, `DropForeignKey` |
 | Escape hatches | `Exec(sql, args...)`, `Do(func)` |
 
+Table and column names are always quoted, so reserved words, mixed case and odd characters
+work as written. A table may name its schema (`"billing.invoices"`; on MySQL, a database).
+Derived index and foreign key names then join the schema with `_`
+(`idx_billing_invoices_due_at`, `fk_billing_invoices_customer_id`), indexes go in the
+table's schema, and `RenameTable("billing.invoices", "billing.bills")` renames within it.
+The schema must exist; create it with `Exec` in an earlier migration.
+
 `AlterTable` takes the same column helpers as `CreateTable`, plus `SoftDelete()` and
 `Unique(...)`. To turn on soft deletes for a table that already has rows:
 
