@@ -114,6 +114,10 @@ space can't be filtered by name (use `q.Expr`). `Update` of a row that no longer
 Write `?` placeholders in `Expr` and raw SQL. They are converted to `$1`/`@p1` per dialect
 (`??` gives a literal `?`).
 
+Next to other filters, an `Expr` is wrapped in its own parentheses, so an `OR` inside it stays
+inside: `users.FindAll(ctx, q.Expr("role = ? OR role = ?", "a", "b"))` still has the
+soft-delete and tenant filters applied to both sides.
+
 **Inside JSON columns** (fields tagged `db:"prefs,json"`), on all four databases:
 
 ```go
