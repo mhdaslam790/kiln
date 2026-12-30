@@ -165,6 +165,11 @@ func (b *buf) arg(v any) {
 	if b.d.kind == KindSQLite || b.d.kind == KindMSSQL {
 		v = utcArg(v)
 	}
+	if x, ok := v.(int8); ok && b.d.kind == KindMSSQL {
+		// The SQL Server driver sends an int8 as TINYINT, which is
+		// unsigned there (0 to 255): -100 would be stored as 156.
+		v = int64(x)
+	}
 	b.args = append(b.args, v)
 	n := len(b.args)
 	switch b.d.kind {
