@@ -213,7 +213,7 @@ func TestInsertDefaultValuesAndUpsert(t *testing.T) {
 	}
 	check(t, "upsert", got, want{
 		KindPostgres: `INSERT INTO "t" ("k", "v") VALUES ($1, $2) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v"`,
-		KindMySQL:    "INSERT INTO `t` (`k`, `v`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `v` = VALUES(`v`)",
+		KindMySQL:    "INSERT INTO `t` (`k`, `v`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`k` <=> VALUES(`k`), VALUES(`v`), `v`)",
 	})
 	guarded := Insert{Table: "t", Columns: []string{"k", "v", "tid"}, Rows: [][]any{{1, 2, 3}},
 		OnConflict: &q.OnConflict{Columns: []string{"k"}, Update: []string{"v", "tid"}, Guard: []string{"tid"}}}
@@ -227,7 +227,7 @@ func TestInsertDefaultValuesAndUpsert(t *testing.T) {
 	}
 	check(t, "guarded upsert", got, want{
 		KindPostgres: `INSERT INTO "t" ("k", "v", "tid") VALUES ($1, $2, $3) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v", "tid" = EXCLUDED."tid" WHERE "t"."tid" = EXCLUDED."tid"`,
-		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `tid`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`tid` <=> VALUES(`tid`), VALUES(`v`), `v`), `tid` = IF(`tid` <=> VALUES(`tid`), VALUES(`tid`), `tid`)",
+		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `tid`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`k` <=> VALUES(`k`) AND `tid` <=> VALUES(`tid`), VALUES(`v`), `v`), `tid` = IF(`k` <=> VALUES(`k`) AND `tid` <=> VALUES(`tid`), VALUES(`tid`), `tid`)",
 		KindSQLite:   "INSERT INTO `t` (`k`, `v`, `tid`) VALUES (?, ?, ?) ON CONFLICT (`k`) DO UPDATE SET `v` = EXCLUDED.`v`, `tid` = EXCLUDED.`tid` WHERE `t`.`tid` = EXCLUDED.`tid`",
 	})
 	two := Insert{Table: "t", Columns: []string{"k", "v", "a", "b"}, Rows: [][]any{{1, 2, 3, 4}},
@@ -242,7 +242,7 @@ func TestInsertDefaultValuesAndUpsert(t *testing.T) {
 	}
 	check(t, "two guard columns", got, want{
 		KindPostgres: `INSERT INTO "t" ("k", "v", "a", "b") VALUES ($1, $2, $3, $4) ON CONFLICT ("k") DO UPDATE SET "v" = EXCLUDED."v" WHERE "t"."a" = EXCLUDED."a" AND "t"."b" = EXCLUDED."b"`,
-		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `a`, `b`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`a` <=> VALUES(`a`) AND `b` <=> VALUES(`b`), VALUES(`v`), `v`)",
+		KindMySQL:    "INSERT INTO `t` (`k`, `v`, `a`, `b`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `v` = IF(`k` <=> VALUES(`k`) AND `a` <=> VALUES(`a`) AND `b` <=> VALUES(`b`), VALUES(`v`), `v`)",
 	})
 	st, _ := MySQL().Insert(Insert{Table: "t", Columns: []string{"k"}, Rows: [][]any{{1}}, OnConflict: &q.OnConflict{Columns: []string{"k"}, DoNothing: true}})
 	if st.SQL != "INSERT INTO `t` (`k`) VALUES (?) ON DUPLICATE KEY UPDATE `k` = `k`" {
