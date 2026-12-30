@@ -316,7 +316,7 @@ func (d *sqlDialect) changeColumn(o schema.ChangeColumn) ([]Stmt, error) {
 				return nil, err
 			}
 			stmts = append(stmts, Stmt{SQL: "ALTER TABLE " + t + " ADD CONSTRAINT " +
-				d.quoteOne("DF_"+strings.ReplaceAll(o.Table, ".", "_")+"_"+c.Name) + " DEFAULT " + lit + " FOR " + d.ident(c.Name)})
+				d.quoteOne("DF_"+strings.ReplaceAll(o.Table, ".", "_")+"_"+c.Name) + " DEFAULT " + d.nowDefault(c, lit) + " FOR " + d.ident(c.Name)})
 		}
 		return stmts, nil
 	}
@@ -345,6 +345,30 @@ func (d *sqlDialect) changeColumn(o schema.ChangeColumn) ([]Stmt, error) {
 	return []Stmt{{SQL: "ALTER TABLE " + t + " " + strings.Join(parts, ", ")}}, nil
 }
 
+// nowDefault writes a CURRENT_TIMESTAMP default of a DateTime column as
+// the current time in UTC, the zone kiln writes and reads times in. MySQL
+// and SQL Server store DATETIME / DATETIME2 without a zone and fill
+// CURRENT_TIMESTAMP with the server's local time, which would read back
+// hours off: they get UTC_TIMESTAMP (with the column's fractional digits;
+// an expression default needs MySQL 8.0.13 or MariaDB 10.2) and
+// SYSUTCDATETIME. PostgreSQL (TIMESTAMPTZ) and SQLite (UTC) keep it.
+func (d *sqlDialect) nowDefault(c schema.Column, lit string) string {
+	if c.Type != schema.DateTime || !strings.EqualFold(lit, "CURRENT_TIMESTAMP") {
+		return lit
+	}
+	switch d.kind {
+	case KindMySQL:
+		p := c.Precision
+		if p <= 0 {
+			p = 6
+		}
+		return "(UTC_TIMESTAMP(" + strconv.Itoa(p) + "))"
+	case KindMSSQL:
+		return "SYSUTCDATETIME()"
+	}
+	return lit
+}
+
 func (d *sqlDialect) columnDef(c schema.Column, alter bool) (string, error) {
 	typ, err := d.columnType(c)
 	if err != nil {
@@ -370,7 +394,7 @@ func (d *sqlDialect) columnDef(c schema.Column, alter bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		s += " DEFAULT " + lit
+		s += " DEFAULT " + d.nowDefault(c, lit)
 	}
 	if c.Unique {
 		s += " UNIQUE"
@@ -410,6 +434,12 @@ func (d *sqlDialect) columnType(c schema.Column) (string, error) {
 	prec := func(base string) string {
 		if c.Precision > 0 {
 			return base + "(" + strconv.Itoa(c.Precision) + ")"
+		}
+		if d.kind == KindMySQL {
+			// MySQL keeps whole seconds by default (and rounds or cuts
+			// the rest), so a time read back or compared with q.Eq would
+			// not match the one written. Microseconds, as PostgreSQL.
+			return base + "(6)"
 		}
 		return base
 	}

@@ -82,7 +82,18 @@ out are removed. `ChangeColumn("t", "c", schema.Int, schema.Required())` drops a
 default; pass `schema.Default(...)` to keep one.
 
 Column types: `ID String Text SmallInt Int BigInt Float Decimal Bool DateTime Date Time
-Bytes JSON UUID`. Column options: `Required Unique Limit Precision Scale Default Primary
+Bytes JSON UUID`. `DateTime` is `TIMESTAMPTZ` on PostgreSQL, `DATETIME(6)` on MySQL, `DATETIME2` on SQL
+Server and `DATETIME` (text) on SQLite. All of them keep at least microseconds; on MySQL
+`Time` is `TIME(6)` too. A `CURRENT_TIMESTAMP` default (`schema:"default:now"`) means the
+current time in UTC, the zone kiln writes and reads times in. On MySQL it's
+`(UTC_TIMESTAMP(6))` (MySQL 8.0.13+ or MariaDB 10.2+), and on SQL Server
+`SYSUTCDATETIME()`. A plain `CURRENT_TIMESTAMP` would store the server's local time
+in a column with no zone, which reads back hours off. `kiln diff` treats every server's
+spelling of "now" as the same default.
+
+MySQL tables made by older kiln versions have `DATETIME` columns with whole seconds. To keep
+fractions, change them:
+`a.ChangeColumn("created_at", schema.DateTime, schema.Required())` writes `DATETIME(6)`. Column options: `Required Unique Limit Precision Scale Default Primary
 Unsigned`, plus `SQLType("CITEXT")` for a database-specific type. Index options:
 `UniqueIndex`, `PartialWhere`, `IndexIfNotExists`. Foreign key options: `OnDelete`,
 `OnUpdate`, `FKName`.

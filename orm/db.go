@@ -213,12 +213,19 @@ func statementTimeout(err error) bool {
 // retried. The last error is returned if every attempt fails.
 func WithRetry(n int) Option { return func(db *DB) { db.retries = n } }
 
-// WithClock overrides time.Now for timestamps (useful in tests).
-func WithClock(now func() time.Time) Option { return func(db *DB) { db.now = now } }
+// WithClock overrides time.Now for timestamps (useful in tests). Its times
+// are cut to whole microseconds, as the default clock's are.
+func WithClock(now func() time.Time) Option {
+	return func(db *DB) { db.now = func() time.Time { return now().Truncate(time.Microsecond) } }
+}
 
 // Now returns the current time from the DB's clock (WithClock, or
-// time.Now), as used for created_at and updated_at. Plugins that record
-// times use it too, so a fixed clock in tests applies everywhere.
+// time.Now in UTC), as used for created_at and updated_at. Plugins that
+// record times use it too, so a fixed clock in tests applies everywhere.
+//
+// It has whole microseconds, the precision PostgreSQL, MySQL (DATETIME(6))
+// and SQL Server keep: a record holds the time the database stored, so it
+// equals the one read back and finds its row with q.Eq.
 func (db *DB) Now() time.Time { return db.now() }
 
 // DB is the entry point of the ORM. It is safe for concurrent use.
@@ -251,7 +258,7 @@ type DB struct {
 
 // Open wraps an existing *sql.DB.
 func Open(db *sql.DB, d dialect.Dialect, opts ...Option) *DB {
-	o := &DB{sql: db, dialect: d, now: func() time.Time { return time.Now().UTC() }}
+	o := &DB{sql: db, dialect: d, now: func() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }}
 	for _, opt := range opts {
 		opt(o)
 	}

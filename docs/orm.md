@@ -38,6 +38,13 @@ type Post struct {
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
 
+**Times** are written and read in UTC on every database, with microseconds: a `time.Time`
+read back equals (`==`) the one written, whatever zone it was in, and `q.Eq("created_at",
+t)` finds it. kiln's own `created_at`/`updated_at` (and `db.Now()`) are cut to whole
+microseconds for the same reason. Raw SQL such as `NOW()` in a `q.Expr` runs in the
+server's zone. Compare with `UTC_TIMESTAMP()` (MySQL) or `SYSUTCDATETIME()` (SQL Server),
+or pass `db.Now()` as an argument.
+
 **NULL** read into a field that isn't a pointer gives its zero value: `""`, `0`, `false`, a
 zero `time.Time`, a nil slice or map. It's the same on every database, and for scalars too
 (`db.Query(ctx, &n, "SELECT MAX(id) FROM t")` on an empty table gives 0). Use a pointer or
