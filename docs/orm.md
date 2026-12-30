@@ -83,6 +83,14 @@ combined with `And Or Not`, plus `Expr("lower(email) = ?", e)` for raw SQL fragm
 `Select(cols...)`, `Distinct()`, `Group`, `Having`, `Join`, `LeftJoinOn`, `ForUpdate()`
 (row lock), `Unscoped()` (include soft-deleted rows).
 
+**`In` and `NotIn`**: `q.In("id", ids)` with a slice is the same as `q.In("id", ids...)`
+(a `[]byte`, or a slice type that implements `driver.Valuer`, counts as one value). An
+empty list matches nothing for `In` and everything for `NotIn`. A `nil` in the list means
+NULL, as with `Eq` and `Ne`: `q.In("bio", "x", nil)` matches `"x"` or NULL, and
+`q.NotIn("bio", "x", nil)` matches anything but `"x"` and NULL. Without a `nil`, `NotIn`
+follows SQL: rows where the column is NULL don't match (`q.NotIn("bio", "x")` skips them),
+the same as `Ne`. To include them, use `q.Or(q.NotIn("bio", "x"), q.Null("bio"))`.
+
 **With a join**, a plain name that is one of the model's own columns means the main table's
 column, in filters, `Select`, `Sort`, `Group` and `Having`. So
 `users.FindAll(ctx, q.Join("posts", "posts.user_id = users.id"), q.Eq("id", 7))` filters on

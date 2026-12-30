@@ -9,6 +9,11 @@
 // compiled by a dialect (see package dialect).
 package q
 
+import (
+	"database/sql/driver"
+	"reflect"
+)
+
 // Op is a comparison operator used by Cond.
 type Op int
 
@@ -81,21 +86,55 @@ func NotLike(field, pattern string) Filter { return Cond{Op: OpNotLike, Field: f
 func Null(field string) Filter             { return Cond{Op: OpNull, Field: field} }
 func NotNull(field string) Filter          { return Cond{Op: OpNotNull, Field: field} }
 
-// In matches rows whose field is one of values. An empty list matches nothing.
-func In(field string, values ...any) Filter { return Cond{Op: OpIn, Field: field, Values: values} }
+// In matches rows whose field is one of values. An empty list matches
+// nothing. A nil value matches NULL, as with Eq. A single slice is spread:
+// q.In("id", ids) is q.In("id", ids...).
+func In(field string, values ...any) Filter {
+	return Cond{Op: OpIn, Field: field, Values: spread(values)}
+}
 
-// NotIn matches rows whose field is none of values. An empty list matches everything.
+// NotIn matches rows whose field is none of values. An empty list matches
+// everything. A nil value excludes NULL, as with Ne; without one, rows
+// whose field is NULL never match, as in SQL. A single slice is spread.
 func NotIn(field string, values ...any) Filter {
-	return Cond{Op: OpNotIn, Field: field, Values: values}
+	return Cond{Op: OpNotIn, Field: field, Values: spread(values)}
 }
 
 // InOf is In for a typed slice: q.InOf("id", []int{1, 2, 3}).
 func InOf[T any](field string, values []T) Filter {
+	return Cond{Op: OpIn, Field: field, Values: anys(values)}
+}
+
+func anys[T any](values []T) []any {
 	vs := make([]any, len(values))
 	for i, v := range values {
 		vs[i] = v
 	}
-	return In(field, vs...)
+	return vs
+}
+
+// spread turns In(field, []T{...}) into In(field, ...): passed whole, the
+// slice would be sent as one argument, which drivers reject. A []byte, or
+// a type that is a driver.Valuer (such as an array type), is one value.
+func spread(values []any) []any {
+	if len(values) != 1 {
+		return values
+	}
+	switch values[0].(type) {
+	case []any:
+		return values[0].([]any)
+	case []byte, driver.Valuer:
+		return values
+	}
+	rv := reflect.ValueOf(values[0])
+	if rv.Kind() != reflect.Slice {
+		return values
+	}
+	vs := make([]any, rv.Len())
+	for i := range vs {
+		vs[i] = rv.Index(i).Interface()
+	}
+	return vs
 }
 
 // Between matches lo <= field <= hi.

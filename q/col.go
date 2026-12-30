@@ -35,11 +35,7 @@ func (c Col[T]) In(values ...T) Filter { return InOf(string(c), values) }
 
 // NotIn matches none of values. An empty list matches everything.
 func (c Col[T]) NotIn(values ...T) Filter {
-	vs := make([]any, len(values))
-	for i, v := range values {
-		vs[i] = v
-	}
-	return NotIn(string(c), vs...)
+	return Cond{Op: OpNotIn, Field: string(c), Values: anys(values)}
 }
 
 // InQuery matches values returned by a sub-query.
