@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -660,7 +661,13 @@ func (b *buf) selectQuery(qq q.Query) error {
 	switch {
 	case d.kind == KindMSSQL:
 		if qq.OffsetN > 0 {
-			if len(qq.Sorts) == 0 {
+			// OFFSET needs an ORDER BY. With DISTINCT every ORDER BY term
+			// must be selected, so order by the first selected column.
+			switch {
+			case len(qq.Sorts) > 0:
+			case qq.IsDistinct:
+				b.w(" ORDER BY 1")
+			default:
 				b.w(" ORDER BY (SELECT NULL)")
 			}
 			b.w(" OFFSET ", strconv.Itoa(qq.OffsetN), " ROWS")
@@ -780,14 +787,24 @@ func (d *sqlDialect) Insert(ins Insert) (Stmt, error) {
 				// every guard column matches. Assignments run left to right,
 				// but a guard column never changes value (it is kept, or set to
 				// the equal incoming value), so every IF sees the same answer.
+				//
+				// MySQL also takes no conflict target: a duplicate on any
+				// unique key lands here. The conflict columns join the guard,
+				// so a duplicate on another key leaves that row alone instead
+				// of updating it.
 				guard := ""
-				for i, g := range oc.Guard {
-					if i > 0 {
-						guard += " AND "
+				for i, g := range oc.Columns {
+					if slices.Contains(oc.Columns[:i], g) {
+						continue
 					}
-					qg := d.ident(g)
-					guard += qg + " <=> VALUES(" + qg + ")"
+					guard += " AND " + d.ident(g) + " <=> VALUES(" + d.ident(g) + ")"
 				}
+				for _, g := range oc.Guard {
+					if !slices.Contains(oc.Columns, g) {
+						guard += " AND " + d.ident(g) + " <=> VALUES(" + d.ident(g) + ")"
+					}
+				}
+				guard = strings.TrimPrefix(guard, " AND ")
 				for i, c := range oc.Update {
 					if i > 0 {
 						b.w(", ")
@@ -797,6 +814,16 @@ func (d *sqlDialect) Insert(ins Insert) (Stmt, error) {
 						b.w(qc, " = VALUES(", qc, ")")
 					} else {
 						b.w(qc, " = IF(", guard, ", VALUES(", qc, "), ", qc, ")")
+					}
+				}
+				if ins.Returning != "" {
+					// The id of the updated row, also when no value changed:
+					// MySQL reports it only through LAST_INSERT_ID(expr).
+					qr := d.ident(ins.Returning)
+					if guard == "" {
+						b.w(", ", qr, " = LAST_INSERT_ID(", qr, ")")
+					} else {
+						b.w(", ", qr, " = IF(", guard, ", LAST_INSERT_ID(", qr, "), ", qr, ")")
 					}
 				}
 			}

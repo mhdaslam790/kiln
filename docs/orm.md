@@ -249,6 +249,16 @@ if orm.IsUniqueViolation(err) { ... }
 if orm.IsForeignKeyViolation(err) { ... }
 ```
 
+After an upsert the record holds the id of the row it inserted or updated, also when the
+update changed no value. A row skipped by `OnConflictDoNothing` keeps a zero id.
+
+The columns you name are the conflict target. MySQL's `ON DUPLICATE KEY UPDATE` takes no
+target and fires on a duplicate of any unique key, so kiln only updates a row whose
+named columns match the record. A duplicate on another unique key changes nothing: on
+MySQL the record is skipped (zero id, no error), while PostgreSQL and SQLite return the
+unique violation. `OnConflictDoNothing` on MySQL skips a duplicate on any unique key. SQL
+Server has no upsert in kiln: use a `MERGE` with `db.Exec`.
+
 ### Soft delete
 
 A model with a `DeletedAt *time.Time` field is soft-deleted: `Delete` sets `deleted_at`,
