@@ -347,7 +347,9 @@ var opSQL = map[q.Op]string{
 func (b *buf) value(v any) error {
 	switch x := v.(type) {
 	case q.F:
-		b.w(b.d.Quote(string(x)))
+		// Always a column name, quoted whatever it holds: q.F built from a
+		// request ("compare with ?col=") can't carry SQL.
+		b.w(b.d.ident(string(x)))
 	case q.Query:
 		b.w("(")
 		if err := b.selectQuery(x); err != nil {

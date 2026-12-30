@@ -104,7 +104,8 @@ column, in filters, `Select`, `Sort`, `Group` and `Having`. So
 (`posts.id`). Names that only the joined table has (`title`) and expressions are left as written.
 
 `Sort` fields and `Set` targets are always column names (`name`, `users.name`, even
-`display name`): kiln quotes them, so a `?sort=` parameter can't inject SQL, and an unknown
+`display name`), and so is `q.F` (`q.Eq("a", q.F("b"))`): kiln quotes them, so a `?sort=`
+parameter can't inject SQL, and an unknown
 name is an error. Check user input against your own list of sortable columns anyway, so users
 can't sort by columns you don't want exposed. Filter field names may be expressions
 (`q.Gt("COUNT(*)", 5)`), so never build those from user input. For the same reason, a column
@@ -137,7 +138,9 @@ users.FindAll(ctx, q.JSONContains("prefs", map[string]any{"beta": true})) // Pos
 ```
 
 The Go type of the value picks the comparison: text, number or boolean. Keys are sent as
-query parameters, so any key is safe, even one from user input. `JSONContains` (`@>` on
+query parameters, so any key is safe, even one from user input: a key holding quotes, dots or
+`*` reads exactly that key. A key of only digits is an array index on MySQL, SQLite and SQL
+Server, so there it can't read an object key such as `"0"` (PostgreSQL reads either). `JSONContains` (`@>` on
 PostgreSQL, `JSON_CONTAINS` on MySQL) returns an error on SQLite and SQL Server instead of
 running slowly. On PostgreSQL, index what you filter on, e.g. a GIN index for `JSONContains`.
 
@@ -439,7 +442,10 @@ page, err := users.Paginate(ctx, 2, 25, q.Sort("name"))
 // page.Items, page.Total, page.Page, page.PerPage, page.TotalPages
 ```
 
-Use this when you need page numbers. Every call runs a `COUNT(*)`, and deep pages get slower.
+Use this when you need page numbers. Every call runs a `COUNT(*)`, and deep pages get slower. A page
+below 1 means 1 and a size below 1 means 20, but kiln sets no upper limit: when `page` and
+`perPage` come from a request, cap `perPage` (and `CursorOpts.Limit`) yourself, or one request
+can ask for every row.
 
 ### Cursor pages (keyset)
 

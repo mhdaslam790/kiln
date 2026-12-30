@@ -33,6 +33,7 @@ func SetExpr(field, sql string, args ...any) Mutation {
 }
 
 // F references another column as a value: q.Eq("updated_at", q.F("created_at")).
+// It is always a column name ("posts.created_at"), quoted, never SQL.
 type F string
 
 // OnConflict configures upsert behaviour for inserts.
