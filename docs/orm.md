@@ -83,6 +83,12 @@ combined with `And Or Not`, plus `Expr("lower(email) = ?", e)` for raw SQL fragm
 `Select(cols...)`, `Distinct()`, `Group`, `Having`, `Join`, `LeftJoinOn`, `ForUpdate()`
 (row lock), `Unscoped()` (include soft-deleted rows).
 
+**NULL**: `q.Eq("bio", v)` with a value that is sent as NULL (`nil`, a nil pointer, an invalid
+`sql.Null*` such as `sql.NullString{}`, or a `driver.Valuer` that gives nil) means
+`bio IS NULL`; `q.Ne` means `IS NOT NULL`. So `q.Col[*string]("bio").Eq(nil)` and
+`q.Eq("bio", u.Bio)` with a nil `u.Bio` find the NULL rows. `Lt`, `Gt`, `Between`, `Like`
+and `q.Expr` compare with NULL as SQL does, which matches no row; use `q.Null`/`q.NotNull`.
+
 **`In` and `NotIn`**: `q.In("id", ids)` with a slice is the same as `q.In("id", ids...)`
 (a `[]byte`, or a slice type that implements `driver.Valuer`, counts as one value). An
 empty list matches nothing for `In` and everything for `NotIn`. A `nil` in the list means

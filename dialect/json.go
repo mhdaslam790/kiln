@@ -120,7 +120,7 @@ func (b *buf) jsonValue(v any, m jsonMode) {
 }
 
 func (b *buf) jsonCond(c q.JSONCond) error {
-	if c.Value == nil && (c.Op == q.OpEq || c.Op == q.OpNe) {
+	if isNull(c.Value) && (c.Op == q.OpEq || c.Op == q.OpNe) {
 		c.Op = map[q.Op]q.Op{q.OpEq: q.OpNull, q.OpNe: q.OpNotNull}[c.Op]
 	}
 	switch c.Op {
