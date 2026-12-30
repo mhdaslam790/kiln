@@ -112,7 +112,11 @@ space can't be filtered by name (use `q.Expr`). `Update` of a row that no longer
 `db:"version,lock"` field to get `ErrStale` instead.
 
 Write `?` placeholders in `Expr` and raw SQL. They are converted to `$1`/`@p1` per dialect
-(`??` gives a literal `?`).
+(`??` gives a literal `?`, e.g. PostgreSQL's `jsonb ?? 'key'`). A `?` inside a string, a
+quoted name or a comment is left alone, by each database's rules: `'...'`, `"..."`,
+`` `...` ``, `-- ...`, `/* ... */`; also `$$...$$` and `E'...'` on PostgreSQL, `[...]` on SQL
+Server, and `#` comments and backslash escapes on MySQL. Don't write PostgreSQL's own `$1`:
+kiln numbers the arguments over the whole statement, so it is an error.
 
 Next to other filters, an `Expr` is wrapped in its own parentheses, so an `OR` inside it stays
 inside: `users.FindAll(ctx, q.Expr("role = ? OR role = ?", "a", "b"))` still has the
