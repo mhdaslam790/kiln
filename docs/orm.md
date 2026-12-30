@@ -38,6 +38,12 @@ type Post struct {
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
 
+**NULL** read into a field that isn't a pointer gives its zero value: `""`, `0`, `false`, a
+zero `time.Time`, a nil slice or map. It's the same on every database, and for scalars too
+(`db.Query(ctx, &n, "SELECT MAX(id) FROM t")` on an empty table gives 0). Use a pointer or
+an `sql.Null*` type to tell NULL from the zero value. A type with its own `Scan` method
+decides for itself.
+
 The `schema:"..."` tag only matters to `kiln diff`/`pull` (see
 [Auto-generated migrations](migrations.md#auto-generated-migrations)). The ORM ignores it at runtime.
 

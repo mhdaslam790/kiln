@@ -53,6 +53,10 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.Name
 		// One id per inserted row, as a real multi-row INSERT returns.
 		return &fakeRows{cols: []string{"id"}, n: strings.Count(query, "), (") + 1, id: true}, nil
 	}
+	if strings.HasPrefix(query, "SELECT COUNT(*)") {
+		// One row, one column, as a real count returns.
+		return &fakeRows{cols: []string{"count"}, n: 1, id: true}, nil
+	}
 	n := c.d.rows
 	if strings.Contains(query, "LIMIT 1") || strings.Contains(query, "TOP 1") {
 		n = 1
