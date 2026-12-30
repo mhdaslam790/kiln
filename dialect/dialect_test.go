@@ -83,7 +83,7 @@ func TestFiltersAndJoins(t *testing.T) {
 		Having(q.Gt("COUNT(c.id)", 2))
 	got, args := selectAll(t, qq)
 	check(t, "joins", got, want{
-		KindPostgres: `SELECT "posts".*, COUNT(c.id) AS comments FROM "posts" LEFT JOIN comments c ON c.post_id = posts.id AND c.flagged = $1 WHERE ("posts"."status" IN ($2, $3) AND 1=1 AND "posts"."author_id" IN (SELECT "id" FROM "users" WHERE "banned" = $4) AND lower(title) LIKE $5 AND NOT ("posts"."deleted" IS NULL) AND "posts"."updated_at" = "posts"."created_at") GROUP BY "posts"."id" HAVING COUNT(c.id) > $6`,
+		KindPostgres: `SELECT "posts".*, COUNT(c.id) AS comments FROM "posts" LEFT JOIN comments c ON c.post_id = posts.id AND c.flagged = $1 WHERE ("posts"."status" IN ($2, $3) AND 1=1 AND "posts"."author_id" IN (SELECT "id" FROM "users" WHERE "banned" = $4) AND (lower(title) LIKE $5) AND NOT ("posts"."deleted" IS NULL) AND "posts"."updated_at" = "posts"."created_at") GROUP BY "posts"."id" HAVING COUNT(c.id) > $6`,
 	})
 	if len(args[KindPostgres]) != 6 {
 		t.Errorf("args = %v", args[KindPostgres])

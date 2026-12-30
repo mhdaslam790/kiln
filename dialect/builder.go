@@ -302,8 +302,18 @@ func (b *buf) join(fs []q.Filter, sep string) error {
 		if i > 0 {
 			b.w(sep)
 		}
+		// A raw fragment may hold its own OR: "a = 1 OR b = 2" next to a
+		// soft-delete or tenant filter would read a = 1 OR (b = 2 AND ...),
+		// letting every a = 1 row through. Its own parentheses keep it whole.
+		_, raw := f.(q.ExprFilter)
+		if raw {
+			b.w("(")
+		}
 		if err := b.filter(f); err != nil {
 			return err
+		}
+		if raw {
+			b.w(")")
 		}
 	}
 	b.w(")")
