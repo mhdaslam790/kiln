@@ -72,23 +72,40 @@ type scanPlan struct {
 	pool  sync.Pool
 }
 
-var scanPlans sync.Map // *meta.Model -> *scanPlan (most recent shape)
+// scanPlans keeps, per model, the plans of the last shapes added (newest
+// first), so a model read with a few column sets in turn (FindAll and a
+// Select of some fields) does not rebuild a plan at each switch. The list
+// is replaced, never changed, so readers need no lock; two goroutines
+// adding a shape at once may lose one, which is only rebuilt later.
+var scanPlans sync.Map // *meta.Model -> []*scanPlan
+
+// maxShapes is how many shapes are kept per model.
+const maxShapes = 8
 
 func newStructScanner(rows *sql.Rows, m *meta.Model) (*structScanner, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	plan, _ := scanPlans.Load(m)
-	p, _ := plan.(*scanPlan)
-	if p == nil || !equalNames(p.names, names) {
-		p = buildPlan(m, names)
-		scanPlans.Store(m, p)
-	}
+	p := planFor(m, names)
 	if sc, ok := p.pool.Get().(*structScanner); ok {
 		return sc, nil
 	}
 	return p.newScanner(), nil
+}
+
+func planFor(m *meta.Model, names []string) *scanPlan {
+	v, _ := scanPlans.Load(m)
+	plans, _ := v.([]*scanPlan)
+	for _, p := range plans {
+		if equalNames(p.names, names) {
+			return p
+		}
+	}
+	p := buildPlan(m, names)
+	keep := plans[:min(len(plans), maxShapes-1)]
+	scanPlans.Store(m, append([]*scanPlan{p}, keep...))
+	return p
 }
 
 func equalNames(a, b []string) bool {
