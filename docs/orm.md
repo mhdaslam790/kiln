@@ -208,6 +208,12 @@ err = db.Query(ctx, &names, "SELECT name FROM users WHERE age > ?", 30)   // raw
 _, err = db.Exec(ctx, "UPDATE counters SET n = n + 1 WHERE id = ?", 1)
 ```
 
+Into a struct, each result column fills the field with that column name, or else the
+field of that name (`Name`). Letter case doesn't matter, as in SQL, so a field tagged
+`db:"userName"` is found when PostgreSQL returns an unquoted alias as `username`.
+Columns that match no field are skipped, so `SELECT *`, joins and extra expressions
+work, and a column added to the table before the code that reads it breaks nothing.
+
 ### Typed columns (compile-time checked)
 
 Column names as strings (`q.Eq("emial", x)`) compile even when misspelled. Run

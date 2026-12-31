@@ -90,6 +90,7 @@ type Model struct {
 	Version *Field
 
 	byCol  map[string]*Field
+	byFold map[string]*Field // lowercased column -> field, for case-folded names
 	byName map[string]*Field
 
 	assocMu   sync.Mutex
@@ -124,6 +125,7 @@ func Of(t reflect.Type) (*Model, error) {
 	m := &Model{
 		Type:     t,
 		byCol:    map[string]*Field{},
+		byFold:   map[string]*Field{},
 		byName:   map[string]*Field{},
 		assocs:   map[string]*Assoc{},
 		resolved: map[*Assoc]bool{},
@@ -271,6 +273,9 @@ func (m *Model) collect(t reflect.Type, parent []int) error {
 		}
 		m.Fields = append(m.Fields, f)
 		m.byCol[name] = f
+		if fold := strings.ToLower(name); m.byFold[fold] == nil {
+			m.byFold[fold] = f
+		}
 		if prev := m.byName[f.Name]; prev == nil || len(prev.Index) >= len(idx) {
 			m.byName[f.Name] = f
 		}
@@ -283,6 +288,9 @@ func (m *Model) drop(f *Field) {
 	m.Fields = slices.DeleteFunc(m.Fields, func(x *Field) bool { return x == f })
 	m.PKs = slices.DeleteFunc(m.PKs, func(x *Field) bool { return x == f })
 	delete(m.byCol, f.Column)
+	if fold := strings.ToLower(f.Column); m.byFold[fold] == f {
+		delete(m.byFold, fold)
+	}
 	if m.byName[f.Name] == f {
 		delete(m.byName, f.Name)
 	}
@@ -314,7 +322,9 @@ func (m *Model) Field(name string) *Field {
 	if f := m.byName[name]; f != nil {
 		return f
 	}
-	if f := m.byCol[strings.ToLower(name)]; f != nil {
+	// SQL names are case-insensitive unless quoted: PostgreSQL returns an
+	// unquoted alias userName as username, MySQL and SQL Server as written.
+	if f := m.byFold[strings.ToLower(name)]; f != nil {
 		return f
 	}
 	return nil
