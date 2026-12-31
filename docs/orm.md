@@ -36,7 +36,7 @@ type Post struct {
 | Primary key | the `ID` field, or fields tagged `primary`. Several `primary` fields make a composite key. |
 | `db` tag options | `primary`, `auto` / `noauto` (auto-increment), `json`, `readonly`, `omitempty`; `db:"-"` skips the field |
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
-| Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
+| Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works, also unexported (`base`). A field of the outer struct hides an embedded one with the same column, as in Go; two at the same depth are an error. Embed by value: `*Base` is refused with an error |
 
 **Bytes and JSON**: a `[]byte` (or `json.RawMessage`) field reads NULL as `nil` and an
 empty value as an empty, non-nil slice, on every database. Binary data belongs in `[]byte` and text in `string`:
