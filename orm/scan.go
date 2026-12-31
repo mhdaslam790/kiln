@@ -321,9 +321,9 @@ func (s *structScanner) scan(rows *sql.Rows, dst reflect.Value) error {
 	return nil
 }
 
-// scanAll reads every row into a new slice of the model's struct type and
-// runs AfterFind hooks. The returned slice's elements are addressable.
-func scanAll(ctx context.Context, rows *sql.Rows, m *meta.Model) (reflect.Value, error) {
+// scanModels reads every row into a new slice of the model's struct type,
+// without hooks, and closes rows.
+func scanModels(rows *sql.Rows, m *meta.Model) (reflect.Value, error) {
 	defer rows.Close()
 	out := reflect.MakeSlice(reflect.SliceOf(m.Type), 0, 8)
 	sc, err := newStructScanner(rows, m)
@@ -337,7 +337,14 @@ func scanAll(ctx context.Context, rows *sql.Rows, m *meta.Model) (reflect.Value,
 			return out, err
 		}
 	}
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+// scanAll reads every row into a new slice of the model's struct type and
+// runs AfterFind hooks. The returned slice's elements are addressable.
+func scanAll(ctx context.Context, rows *sql.Rows, m *meta.Model) (reflect.Value, error) {
+	out, err := scanModels(rows, m)
+	if err != nil {
 		return out, err
 	}
 	if reflect.PointerTo(m.Type).Implements(afterFinderType) {
