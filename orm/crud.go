@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -685,6 +686,28 @@ func (db *DB) queryIDs(ctx context.Context, st dialect.Stmt, o op, n int) ([]any
 	return ids, nil
 }
 
+// orderIDs puts the ids a multi-row INSERT ... RETURNING gave back in the
+// order of its rows. Neither SQLite nor PostgreSQL promises any order for
+// RETURNING (SQLite: it may change from one run of a statement to the
+// next), but both hand out auto-increment ids in row order, so integer ids
+// sorted ascending are the rows' ids in turn (the remedy SQLAlchemy uses).
+// Other ids (a UUID default) are left as they came.
+func orderIDs(ids []any) {
+	sorted := true
+	for i, id := range ids {
+		x, ok := id.(int64)
+		if !ok {
+			return
+		}
+		if i > 0 && x < ids[i-1].(int64) {
+			sorted = false
+		}
+	}
+	if !sorted {
+		slices.SortFunc(ids, func(a, b any) int { return cmp.Compare(a.(int64), b.(int64)) })
+	}
+}
+
 // assignPK converts a scanned driver value into the primary key field.
 func assignPK(pk reflect.Value, raw any) error {
 	switch x := raw.(type) {
@@ -866,6 +889,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 			if len(ids) != len(part) {
 				return fmt.Errorf("orm: inserted %d rows but got %d ids", len(part), len(ids))
 			}
+			orderIDs(ids)
 			for i, v := range part {
 				if err := assignPK(v.FieldByIndex(m.PK.Index), ids[i]); err != nil {
 					return err
