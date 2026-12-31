@@ -337,8 +337,10 @@ cs.Changed()                     // []string{"Name"}
 users.UpdateChanged(ctx, &u, cs) // UPDATE users SET name = $1, updated_at = $2 WHERE id = $3
 ```
 
-Without changes, `UpdateChanged` sends no query at all. After a successful update, the
-snapshot is reset.
+Without changes, `UpdateChanged` sends no query and runs no hooks. Fields a `BeforeUpdate`
+hook sets (a slug from the title) are written too, because the changes are taken after the
+hooks run. If the hooks undo every change, nothing is written. After a successful update,
+the snapshot is reset.
 
 ### Optimistic locking
 
@@ -362,7 +364,8 @@ if errors.Is(err, orm.ErrStale) {
   it in the database and in your struct, so the next save works without a reload.
 - Partial updates (`Update(ctx, &doc, "Body")`) are checked too. The version itself is never
   written from the struct: it only ever increases by one.
-- On `ErrStale` nothing was written and the struct is unchanged.
+- On `ErrStale` nothing was written, and the fields kiln manages (`updated_at`, the version)
+  keep their values, so you can reload or retry. Changes your `BeforeUpdate` hook made stay.
 - Bulk calls (`UpdateAny`, `DeleteAny`, `InsertAll` conflict updates) are explicit queries and
   are not version-checked.
 - No database locks are held. Models without a `lock` field are not affected.

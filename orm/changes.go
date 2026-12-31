@@ -90,16 +90,17 @@ func (c *Changeset) Changes() map[string]any {
 }
 
 // UpdateChanged writes only the columns changed since cs was taken (plus
-// updated_at). It is a no-op when nothing changed.
+// updated_at), including those a BeforeUpdate hook changes. It is a no-op
+// when nothing changed: no query, no hooks.
 func (db *DB) UpdateChanged(ctx context.Context, cs *Changeset) error {
 	if cs == nil {
 		return errors.New("orm: nil changeset")
 	}
-	fields := cs.Changed()
-	if len(fields) == 0 {
-		return nil
+	if !cs.HasChanges() {
+		return nil // no query, and no hooks
 	}
-	if err := db.Update(ctx, cs.rec.Interface(), fields...); err != nil {
+	v := cs.rec.Elem()
+	if err := db.atomic(ctx, cs.m, func(ctx context.Context) error { return db.updateOne(ctx, cs.m, v, nil, cs) }); err != nil {
 		return err
 	}
 	cs.Reset()
