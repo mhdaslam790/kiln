@@ -39,8 +39,11 @@ type Post struct {
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
 
 **Bytes and JSON**: a `[]byte` (or `json.RawMessage`) field reads NULL as `nil` and an
-empty value as an empty, non-nil slice, on every database. Binary data belongs in `[]byte`:
-PostgreSQL sends a Go `string` as text, which can't hold a NUL byte. A `json` field
+empty value as an empty, non-nil slice, on every database. Binary data belongs in `[]byte` and text in `string`:
+PostgreSQL sends a Go `string` as text, which can't hold a NUL byte, and SQL Server's
+driver sends a `[]byte` as binary, which a text column (`NVARCHAR`) stores as UTF-16, so
+`"héllo"` comes back garbled. A `json.RawMessage` is JSON text, and kiln sends it as text
+on SQL Server. A `json` field
 writes a nil map, slice or pointer as NULL (a zero struct as its JSON). It reads NULL, an
 empty string, `null` and white space as the zero value. Invalid JSON, or JSON of another
 shape (an array for a map), is an error that names the column.
