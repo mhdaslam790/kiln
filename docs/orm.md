@@ -38,6 +38,15 @@ type Post struct {
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works, also unexported (`base`). A field of the outer struct hides an embedded one with the same column, as in Go; two at the same depth are an error. Embed by value: `*Base` is refused with an error |
 
+**Zero values and database defaults**: an insert writes every field, zero values
+included. A `0`, `false` or `""` you set is stored as such, even over a column default.
+Tag a field `omitempty` to have its zero value mean "use the column's default". `Insert`
+and `InsertAll` then leave the column out, and read the value the database filled in back
+into the struct, so a later `Update` doesn't write the zero back. That costs one extra
+query per statement, only when a column was left out. `InsertAll` sends records that
+leave out different columns one at a time. `Update` writes `omitempty` fields like any
+other: zero there means zero.
+
 **Bytes and JSON**: a `[]byte` (or `json.RawMessage`) field reads NULL as `nil` and an
 empty value as an empty, non-nil slice, on every database. Binary data belongs in `[]byte` and text in `string`:
 PostgreSQL sends a Go `string` as text, which can't hold a NUL byte, and SQL Server's

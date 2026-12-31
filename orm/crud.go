@@ -523,14 +523,14 @@ func insertColumns(m *meta.Model, v reflect.Value, omitEmpty bool) (cols []strin
 }
 
 // insertValues appends v's values for the columns insertColumns(m, v,
-// false) returns, without building the column list.
+// true) returns, without building the column list.
 func insertValues(m *meta.Model, v reflect.Value, dst []any) ([]any, error) {
 	for _, f := range m.Fields {
 		if f.ReadOnly {
 			continue
 		}
 		fv := v.FieldByIndex(f.Index)
-		if f.Primary && f.Auto && fv.IsZero() {
+		if ((f.Primary && f.Auto) || f.OmitEmpty) && fv.IsZero() {
 			continue
 		}
 		val, err := toDB(f, fv)
@@ -646,6 +646,11 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 			}
 		}
 	}
+	if omitted := omittedFields(m, v); written && omitted != nil {
+		if err := db.readDefaults(ctx, m, []reflect.Value{v}, omitted); err != nil {
+			return err
+		}
+	}
 	if o.cascade {
 		if err := db.cascadeChildren(ctx, m, v); err != nil {
 			return err
@@ -684,6 +689,80 @@ func (db *DB) queryIDs(ctx context.Context, st dialect.Stmt, o op, n int) ([]any
 		return nil, db.wrap(err)
 	}
 	return ids, nil
+}
+
+// omittedFields returns the omitempty fields an insert of v leaves out
+// (zero), so the database fills them from their defaults; nil when none.
+func omittedFields(m *meta.Model, v reflect.Value) []*meta.Field {
+	var out []*meta.Field
+	for _, f := range m.Fields {
+		if f.OmitEmpty && !f.ReadOnly && !(f.Primary && f.Auto) && v.FieldByIndex(f.Index).IsZero() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// readDefaults reads into the records the columns their insert left out,
+// which the database filled (DEFAULT 'active'): without it the struct
+// keeps "" while the row holds 'active', and the next Update writes the
+// "" back. One query per call, by primary key, on the connection of the
+// insert (its transaction, or the primary). Records without a key
+// afterwards (skipped by ON CONFLICT DO NOTHING) and composite keys are
+// left as they are.
+func (db *DB) readDefaults(ctx context.Context, m *meta.Model, items []reflect.Value, fields []*meta.Field) error {
+	if m.PK == nil {
+		return nil
+	}
+	pks := make([]any, 0, len(items))
+	byPK := make(map[any]reflect.Value, len(items))
+	for _, v := range items {
+		if pk := v.FieldByIndex(m.PK.Index); !pk.IsZero() {
+			pks = append(pks, pk.Interface())
+			byPK[pk.Interface()] = v
+		}
+	}
+	if len(pks) == 0 {
+		return nil
+	}
+	d := db.dialect
+	var b strings.Builder
+	b.WriteString("SELECT ")
+	b.WriteString(d.QuoteName(m.PK.Column))
+	for _, f := range fields {
+		b.WriteString(", ")
+		b.WriteString(d.QuoteName(f.Column))
+	}
+	b.WriteString(" FROM ")
+	b.WriteString(d.Quote(m.Table))
+	b.WriteString(" WHERE ")
+	b.WriteString(d.QuoteName(m.PK.Column))
+	b.WriteString(" IN (")
+	b.WriteString(strings.Repeat("?, ", len(pks)-1))
+	b.WriteString("?)")
+	st, err := d.Raw(b.String(), pks)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := db.stmtCtx(ctx)
+	defer cancel()
+	rows, err := db.queryStmt(ctx, st, op{ActionSelect, m.Table})
+	if err != nil {
+		return err
+	}
+	read, err := scanModels(rows, m) // no AfterFind: these are not records read
+	if err != nil {
+		return db.wrap(err)
+	}
+	for i := 0; i < read.Len(); i++ {
+		row := read.Index(i)
+		if v, ok := byPK[row.FieldByIndex(m.PK.Index).Interface()]; ok {
+			for _, f := range fields {
+				v.FieldByIndex(f.Index).Set(row.FieldByIndex(f.Index))
+			}
+		}
+	}
+	return nil
 }
 
 // orderIDs puts the ids a multi-row INSERT ... RETURNING gave back in the
@@ -778,6 +857,18 @@ func (db *DB) canBulk(m *meta.Model, items []reflect.Value, o insertOpts) bool {
 	if o.cascade || len(items) < 2 {
 		return false
 	}
+	// One multi-row INSERT has one column list: records that leave out
+	// different omitempty columns (zero here, set there) go one at a time.
+	for _, f := range m.Fields {
+		if f.OmitEmpty && !f.ReadOnly {
+			zero := items[0].FieldByIndex(f.Index).IsZero()
+			for _, v := range items[1:] {
+				if v.FieldByIndex(f.Index).IsZero() != zero {
+					return false
+				}
+			}
+		}
+	}
 	if o.conflict != nil && m.PK != nil && m.PK.Auto {
 		return false // skipped rows would break the mapping of new ids to rows
 	}
@@ -827,7 +918,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 			}
 		}
 	}
-	cols, _, retPK, err := insertColumns(m, items[0], false)
+	cols, _, retPK, err := insertColumns(m, items[0], true)
 	if err != nil {
 		return err
 	}
@@ -842,6 +933,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 	flat := make([]any, 0, n*len(cols))
 	rowsBuf := make([][]any, 0, n)
 	conflict := db.conflictFor(o, m, cols)
+	omitted := omittedFields(m, items[0]) // the same for every record (canBulk)
 	for start := 0; start < len(items); start += chunk {
 		part := items[start:min(start+chunk, len(items))]
 		flat, rowsBuf = flat[:0], rowsBuf[:0]
@@ -894,6 +986,11 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 				if err := assignPK(v.FieldByIndex(m.PK.Index), ids[i]); err != nil {
 					return err
 				}
+			}
+		}
+		if omitted != nil {
+			if err := db.readDefaults(ctx, m, part, omitted); err != nil {
+				return err
 			}
 		}
 	}
