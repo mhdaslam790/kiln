@@ -38,6 +38,13 @@ type Post struct {
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works |
 
+**Bytes and JSON**: a `[]byte` (or `json.RawMessage`) field reads NULL as `nil` and an
+empty value as an empty, non-nil slice, on every database. Binary data belongs in `[]byte`:
+PostgreSQL sends a Go `string` as text, which can't hold a NUL byte. A `json` field
+writes a nil map, slice or pointer as NULL (a zero struct as its JSON). It reads NULL, an
+empty string, `null` and white space as the zero value. Invalid JSON, or JSON of another
+shape (an array for a map), is an error that names the column.
+
 **Numbers** are read into any integer or float field. A value the field can't hold is an
 error, never a cut or wrapped value: 300 into an `int8`, or a negative into a `uint32`
 (`orm: column i8: value 300 overflows int8`). A `uint64` above the `int64` range needs an

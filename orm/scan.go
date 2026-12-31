@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,7 +18,6 @@ import (
 
 var (
 	scannerType = reflect.TypeOf((*sql.Scanner)(nil)).Elem()
-	bytesType   = reflect.TypeOf([]byte(nil))
 
 	afterFinderType = reflect.TypeOf((*AfterFinder)(nil)).Elem()
 )
@@ -37,7 +37,7 @@ const (
 	skSkip   scanKind = iota // unknown column
 	skDirect                 // pointer or sql.Scanner field: scan into the field
 	skJSON                   // JSON-encoded field
-	skBytes                  // named []byte type (json.RawMessage, ...)
+	skBytes                  // []byte and named byte slices (json.RawMessage, ...)
 	skString                 // NULL-safe holders for common kinds
 	skInt
 	skUint
@@ -132,7 +132,7 @@ func buildPlan(m *meta.Model, names []string) *scanPlan {
 			c.kind = skTimePtr
 		case f.Type.Kind() == reflect.Pointer || reflect.PointerTo(f.Type).Implements(scannerType):
 			c.kind = skDirect
-		case f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 && f.Type != bytesType:
+		case f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8:
 			c.kind = skBytes
 		case f.Type == timeType:
 			c.kind = skTime
@@ -166,8 +166,10 @@ func (p *scanPlan) newScanner() *structScanner {
 		switch c.kind {
 		case skSkip:
 			c.holder = new(any)
-		case skJSON, skBytes:
+		case skJSON:
 			c.holder = new([]byte)
+		case skBytes:
+			c.holder = new(nullBytes)
 		case skTime, skTimePtr:
 			c.holder = new(nullTime)
 		case skString:
@@ -208,6 +210,8 @@ func (s *structScanner) release() {
 			*h = nullTime{}
 		case *nullUint:
 			*h = nullUint{}
+		case *nullBytes:
+			*h = nullBytes{}
 		}
 		if c.kind == skDirect {
 			s.dests[i] = nil
@@ -245,16 +249,16 @@ func (s *structScanner) scan(rows *sql.Rows, dst reflect.Value) error {
 		switch c.kind {
 		case skJSON:
 			raw := c.holder.(*[]byte)
-			if len(*raw) == 0 || string(*raw) == "null" {
+			if j := bytes.TrimSpace(*raw); len(j) == 0 || string(j) == "null" {
 				target.SetZero()
 			} else if err := json.Unmarshal(*raw, target.Addr().Interface()); err != nil {
 				return fmt.Errorf("orm: column %s: %w", c.f.Column, err)
 			}
 		case skBytes:
-			if raw := c.holder.(*[]byte); *raw == nil {
+			if h := c.holder.(*nullBytes); !h.valid {
 				target.SetZero()
 			} else {
-				target.Set(reflect.ValueOf(*raw).Convert(c.f.Type))
+				target.Set(reflect.ValueOf(h.b).Convert(c.f.Type))
 			}
 		case skString:
 			target.SetString(c.holder.(*sql.NullString).String)
@@ -413,20 +417,20 @@ func scanInto(ctx context.Context, rows *sql.Rows, dst any) error {
 // again through a **T, which takes NULL. Any other error is returned as
 // is. Pointers and sql.Scanner types handle NULL themselves.
 //
-// A named byte slice (json.RawMessage) is read through a []byte, which
-// database/sql fills from text too, as in a struct field.
+// Bytes ([]byte, json.RawMessage) are read as in a struct field: NULL is
+// nil and an empty value an empty slice.
 func scanScalar(rows *sql.Rows, p any) error {
 	v := reflect.ValueOf(p).Elem()
 	scanner := reflect.PointerTo(v.Type()).Implements(scannerType)
-	if v.Kind() == reflect.Slice && v.Type() != bytesType && !scanner {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+	if v.Kind() == reflect.Slice && !scanner {
+		var h nullBytes
+		if err := rows.Scan(&h); err != nil {
 			return err
 		}
-		if raw == nil {
+		if !h.valid {
 			v.SetZero()
 		} else {
-			v.Set(reflect.ValueOf(raw).Convert(v.Type()))
+			v.Set(reflect.ValueOf(h.b).Convert(v.Type()))
 		}
 		return nil
 	}
@@ -517,4 +521,37 @@ func (n *nullUint) parse(s string) error {
 		return nil
 	}
 	return fmt.Errorf("orm: cannot read %q as an unsigned integer", s)
+}
+
+// nullBytes reads a column into a byte slice: NULL is nil, an empty value
+// an empty (non-nil) slice, on every database. database/sql would copy an
+// empty blob from SQLite (which the driver gives as a nil []byte) into a
+// nil slice, the same as NULL. The bytes are always copied: the driver may
+// reuse its buffer for the next row.
+type nullBytes struct {
+	b     []byte
+	valid bool
+}
+
+func (n *nullBytes) Scan(v any) error {
+	n.b, n.valid = nil, v != nil
+	switch x := v.(type) {
+	case nil:
+	case []byte:
+		n.b = append(make([]byte, 0, len(x)), x...)
+	case string:
+		n.b = append(make([]byte, 0, len(x)), x...)
+	case int64:
+		n.b = strconv.AppendInt(nil, x, 10)
+	case float64:
+		n.b = strconv.AppendFloat(nil, x, 'g', -1, 64)
+	case bool:
+		n.b = strconv.AppendBool(nil, x)
+	case time.Time:
+		n.b = x.AppendFormat(nil, time.RFC3339Nano)
+	default:
+		n.valid = false
+		return fmt.Errorf("orm: cannot read %T as bytes", v)
+	}
+	return nil
 }
