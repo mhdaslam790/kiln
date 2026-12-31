@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,16 +207,25 @@ func (m *Model) collect(t reflect.Type, parent []int) error {
 		if tag == "-" {
 			continue
 		}
-		if !sf.IsExported() {
-			continue
-		}
 		name, opts := parseTag(tag)
 
-		// Embedded structs are flattened (pointer embeds are not supported).
-		if sf.Anonymous && !hasTag && sf.Type.Kind() == reflect.Struct && !IsColumnType(sf.Type) {
-			if err := m.collect(sf.Type, idx); err != nil {
-				return err
+		// Embedded structs are flattened, also unexported ones (type base
+		// struct{...}): their exported fields are promoted, as in Go and
+		// encoding/json. A pointer embed would need every read and write
+		// to allocate or skip a nil *Base, so it is refused, not ignored.
+		if sf.Anonymous && !hasTag {
+			et := sf.Type
+			if et.Kind() == reflect.Pointer && et.Elem().Kind() == reflect.Struct && !IsColumnType(et.Elem()) {
+				return fmt.Errorf("orm: %s: embedded *%s is not supported; embed %s by value", t.Name(), et.Elem().Name(), et.Elem().Name())
 			}
+			if et.Kind() == reflect.Struct && !IsColumnType(et) {
+				if err := m.collect(et, idx); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if !sf.IsExported() {
 			continue
 		}
 
@@ -246,16 +256,36 @@ func (m *Model) collect(t reflect.Type, parent []int) error {
 			Schema:    sf.Tag.Get("schema"),
 		}
 		if prev, dup := m.byCol[name]; dup {
-			return fmt.Errorf("orm: %s: fields %s and %s both map to column %q", t.Name(), prev.Name, f.Name, name)
+			// Go's rule: the shallower field wins (an outer Name hides an
+			// embedded one); two at the same depth are ambiguous.
+			switch {
+			case len(prev.Index) < len(idx):
+				continue
+			case len(prev.Index) == len(idx):
+				return fmt.Errorf("orm: %s: fields %s and %s both map to column %q", t.Name(), prev.Name, f.Name, name)
+			}
+			m.drop(prev)
 		}
 		if f.Primary {
 			m.PKs = append(m.PKs, f)
 		}
 		m.Fields = append(m.Fields, f)
 		m.byCol[name] = f
-		m.byName[f.Name] = f
+		if prev := m.byName[f.Name]; prev == nil || len(prev.Index) >= len(idx) {
+			m.byName[f.Name] = f
+		}
 	}
 	return nil
+}
+
+// drop removes a field hidden by a shallower one with the same column.
+func (m *Model) drop(f *Field) {
+	m.Fields = slices.DeleteFunc(m.Fields, func(x *Field) bool { return x == f })
+	m.PKs = slices.DeleteFunc(m.PKs, func(x *Field) bool { return x == f })
+	delete(m.byCol, f.Column)
+	if m.byName[f.Name] == f {
+		delete(m.byName, f.Name)
+	}
 }
 
 func assocFor(sf reflect.StructField, idx []int) *Assoc {
