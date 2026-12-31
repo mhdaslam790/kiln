@@ -180,6 +180,40 @@ func setTimeSlow(v reflect.Value, t time.Time) {
 	}
 }
 
+// savedTime keeps a time field's value so a failed write can put it back,
+// without reflection (which would allocate on every Update).
+type savedTime struct {
+	t  *time.Time
+	tv time.Time
+	n  *sql.NullTime
+	nv sql.NullTime
+	p  **time.Time
+	pv *time.Time
+}
+
+func saveTime(v reflect.Value) (s savedTime) {
+	switch p := v.Addr().Interface().(type) {
+	case *time.Time:
+		s.t, s.tv = p, *p
+	case *sql.NullTime:
+		s.n, s.nv = p, *p
+	case **time.Time:
+		s.p, s.pv = p, *p
+	}
+	return s
+}
+
+func (s *savedTime) restore() {
+	switch {
+	case s.t != nil:
+		*s.t = s.tv
+	case s.n != nil:
+		*s.n = s.nv
+	case s.p != nil:
+		*s.p = s.pv
+	}
+}
+
 func setInt(v reflect.Value, id int64) {
 	switch v.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -1026,10 +1060,14 @@ func (db *DB) Update(ctx context.Context, rec any, fields ...string) error {
 	if err != nil {
 		return err
 	}
-	return db.atomic(ctx, m, func(ctx context.Context) error { return db.updateOne(ctx, m, v, fields) })
+	return db.atomic(ctx, m, func(ctx context.Context) error { return db.updateOne(ctx, m, v, fields, nil) })
 }
 
-func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fields []string) error {
+// updateOne writes v's fields (all when fields is empty). With cs (from
+// UpdateChanged) the fields are cs's changes, taken after the BeforeUpdate
+// hooks, so a field a hook sets is written too; when the hooks undid every
+// change nothing is written.
+func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fields []string, cs *Changeset) (err error) {
 	where, err := pkFilter(m, v)
 	if err != nil {
 		return err
@@ -1038,8 +1076,22 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 	if err := callHook(ctx, v, hookBeforeUpdate); err != nil {
 		return err
 	}
+	if cs != nil {
+		if fields = cs.Changed(); len(fields) == 0 {
+			return nil
+		}
+	}
 	if m.UpdatedAt != nil {
-		setTime(v.FieldByIndex(m.UpdatedAt.Index), db.now())
+		// A failed update (ErrStale, a refused statement) leaves the
+		// struct's updated_at as it was: the row was not written.
+		fv := v.FieldByIndex(m.UpdatedAt.Index)
+		old := saveTime(fv)
+		defer func() {
+			if err != nil {
+				old.restore()
+			}
+		}()
+		setTime(fv, db.now())
 	}
 	var targets []*meta.Field
 	if len(fields) == 0 {
