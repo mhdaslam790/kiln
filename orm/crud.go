@@ -576,11 +576,28 @@ func insertValues(m *meta.Model, v reflect.Value, dst []any) ([]any, error) {
 	return dst, nil
 }
 
-func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConflict {
+func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) (*q.OnConflict, error) {
 	if o.conflict == nil {
-		return nil
+		return nil, nil
 	}
 	c := *o.conflict
+	if !o.updateAll && len(c.Update) > 0 {
+		// A readonly column is the database's: it is never written, also
+		// not from a conflict (its insert value would be the default).
+		keep := make([]string, 0, len(c.Update))
+		var skipped []string
+		for _, n := range c.Update {
+			if f := m.Field(n); f != nil && f.ReadOnly {
+				skipped = append(skipped, f.Name)
+				continue
+			}
+			keep = append(keep, n)
+		}
+		if len(keep) == 0 {
+			return nil, errReadOnly(m, skipped)
+		}
+		c.Update = keep
+	}
 	if o.updateAll {
 		for _, col := range cols {
 			if f := m.Field(col); f != nil && isPK(m, f) {
@@ -594,7 +611,7 @@ func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConfl
 	} else if u := m.UpdatedAt; u != nil && len(c.Update) > 0 && slices.Contains(cols, u.Column) &&
 		!slices.ContainsFunc(c.Update, func(n string) bool { return m.Field(n) == u }) {
 		// As Update(ctx, &u, "Name") does: updating a row moves updated_at.
-		c.Update = append(slices.Clip(c.Update), u.Column)
+		c.Update = append(c.Update, u.Column)
 	}
 	if !c.DoNothing && len(c.Update) > 0 && len(db.upsertPlugins) > 0 {
 		c.Guard = append([]string(nil), c.Guard...)
@@ -606,7 +623,7 @@ func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConfl
 			}
 		}
 	}
-	return &c
+	return &c, nil
 }
 
 // Insert inserts a record (*Struct), filling in its auto-increment primary
@@ -643,7 +660,11 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 	if err != nil {
 		return err
 	}
-	ins := dialect.Insert{Table: m.Table, Columns: cols, Rows: [][]any{vals}, OnConflict: db.conflictFor(o, m, cols)}
+	conflict, err := db.conflictFor(o, m, cols)
+	if err != nil {
+		return err
+	}
+	ins := dialect.Insert{Table: m.Table, Columns: cols, Rows: [][]any{vals}, OnConflict: conflict}
 	if retPK {
 		ins.Returning = m.PK.Column
 	}
@@ -729,16 +750,37 @@ func (db *DB) queryIDs(ctx context.Context, st dialect.Stmt, o op, n int) ([]any
 	return ids, nil
 }
 
-// omittedFields returns the omitempty fields an insert of v leaves out
-// (zero), so the database fills them from their defaults; nil when none.
+// omittedFields returns the fields an insert of v leaves to the database:
+// readonly fields, and omitempty fields that are zero (their defaults);
+// nil when none.
 func omittedFields(m *meta.Model, v reflect.Value) []*meta.Field {
 	var out []*meta.Field
 	for _, f := range m.Fields {
-		if f.OmitEmpty && !f.ReadOnly && !(f.Primary && f.Auto) && v.FieldByIndex(f.Index).IsZero() {
+		if isPK(m, f) {
+			continue
+		}
+		if f.ReadOnly || (f.OmitEmpty && v.FieldByIndex(f.Index).IsZero()) {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// readOnlyFields returns m's readonly fields (nil when none): the
+// database may change them on any write, so they are read back.
+func readOnlyFields(m *meta.Model) []*meta.Field {
+	var out []*meta.Field
+	for _, f := range m.Fields {
+		if f.ReadOnly && !isPK(m, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// errReadOnly reports a write that names only readonly fields.
+func errReadOnly(m *meta.Model, names []string) error {
+	return fmt.Errorf("orm: %s: nothing to write: %s is readonly (the database sets it)", m.Type.Name(), strings.Join(names, ", "))
 }
 
 // readBackFields returns the fields to read back after inserting v: the
@@ -1018,7 +1060,10 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 	n := min(chunk, len(items))
 	flat := make([]any, 0, n*len(cols))
 	rowsBuf := make([][]any, 0, n)
-	conflict := db.conflictFor(o, m, cols)
+	conflict, err := db.conflictFor(o, m, cols)
+	if err != nil {
+		return err
+	}
 	omitted := readBackFields(m, items[0], conflict) // the same for every record (canBulk)
 	for start := 0; start < len(items); start += chunk {
 		part := items[start:min(start+chunk, len(items))]
@@ -1155,16 +1200,24 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 		}
 	} else {
 		seen := map[*meta.Field]bool{}
+		var readOnly []string
 		for _, name := range fields {
 			f := m.Field(name)
 			if f == nil {
 				return fmt.Errorf("orm: %s has no field %q", m.Type.Name(), name)
 			}
-			if f.ReadOnly || seen[f] || f == m.Version {
+			if f.ReadOnly {
+				readOnly = append(readOnly, f.Name)
+				continue
+			}
+			if seen[f] || f == m.Version {
 				continue // the version is managed by the lock
 			}
 			seen[f] = true
 			targets = append(targets, f)
+		}
+		if len(targets) == 0 && readOnly != nil {
+			return errReadOnly(m, readOnly)
 		}
 		if m.UpdatedAt != nil && !seen[m.UpdatedAt] {
 			targets = append(targets, m.UpdatedAt)
@@ -1202,6 +1255,11 @@ func (db *DB) updateOne(ctx context.Context, m *meta.Model, v reflect.Value, fie
 	}
 	if m.Version != nil {
 		if err := checkLocked(m, v, res); err != nil {
+			return err
+		}
+	}
+	if ro := readOnlyFields(m); ro != nil {
+		if err := db.readDefaults(ctx, m, []reflect.Value{v}, ro); err != nil {
 			return err
 		}
 	}
