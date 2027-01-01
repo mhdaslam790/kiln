@@ -886,6 +886,9 @@ func (d *sqlDialect) Insert(ins Insert) (Stmt, error) {
 					b.w(d.ident(c))
 				}
 				b.w(")")
+				if oc.TargetNull != "" {
+					b.w(" WHERE ", d.ident(oc.TargetNull), " IS NULL")
+				}
 			}
 			if oc.DoNothing || len(oc.Update) == 0 {
 				b.w(" DO NOTHING")

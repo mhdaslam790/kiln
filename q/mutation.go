@@ -49,4 +49,10 @@ type OnConflict struct {
 	// returns no id, like DoNothing). The tenant plugin guards its column so
 	// an upsert can't overwrite another tenant's row. Each must be inserted.
 	Guard []string
+	// TargetNull restricts the conflict target to rows where this column
+	// is NULL (ON CONFLICT (cols) WHERE col IS NULL, Postgres/SQLite), so a
+	// partial unique index such as one on live rows (deleted_at IS NULL)
+	// is the arbiter; a full unique index on the columns matches it too.
+	// MySQL has no conflict target and ignores it.
+	TargetNull string
 }
