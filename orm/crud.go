@@ -591,6 +591,10 @@ func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) *q.OnConfl
 			}
 			c.Update = append(c.Update, col)
 		}
+	} else if u := m.UpdatedAt; u != nil && len(c.Update) > 0 && slices.Contains(cols, u.Column) &&
+		!slices.ContainsFunc(c.Update, func(n string) bool { return m.Field(n) == u }) {
+		// As Update(ctx, &u, "Name") does: updating a row moves updated_at.
+		c.Update = append(slices.Clip(c.Update), u.Column)
 	}
 	if !c.DoNothing && len(c.Update) > 0 && len(db.upsertPlugins) > 0 {
 		c.Guard = append([]string(nil), c.Guard...)
@@ -680,8 +684,8 @@ func (db *DB) insertOne(ctx context.Context, m *meta.Model, v reflect.Value, o i
 			}
 		}
 	}
-	if omitted := omittedFields(m, v); written && omitted != nil {
-		if err := db.readDefaults(ctx, m, []reflect.Value{v}, omitted); err != nil {
+	if back := readBackFields(m, v, ins.OnConflict); written && back != nil {
+		if err := db.readDefaults(ctx, m, []reflect.Value{v}, back); err != nil {
 			return err
 		}
 	}
@@ -731,6 +735,23 @@ func omittedFields(m *meta.Model, v reflect.Value) []*meta.Field {
 	var out []*meta.Field
 	for _, f := range m.Fields {
 		if f.OmitEmpty && !f.ReadOnly && !(f.Primary && f.Auto) && v.FieldByIndex(f.Index).IsZero() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// readBackFields returns the fields to read back after inserting v: the
+// whole row after an upsert that may have updated an existing row (which
+// keeps its created_at and every column the update leaves alone), else the
+// omitempty fields left to their defaults; nil when none.
+func readBackFields(m *meta.Model, v reflect.Value, c *q.OnConflict) []*meta.Field {
+	if c == nil || c.DoNothing {
+		return omittedFields(m, v)
+	}
+	out := make([]*meta.Field, 0, len(m.Fields))
+	for _, f := range m.Fields {
+		if !isPK(m, f) {
 			out = append(out, f)
 		}
 	}
@@ -967,7 +988,7 @@ func (db *DB) insertBulk(ctx context.Context, m *meta.Model, items []reflect.Val
 	flat := make([]any, 0, n*len(cols))
 	rowsBuf := make([][]any, 0, n)
 	conflict := db.conflictFor(o, m, cols)
-	omitted := omittedFields(m, items[0]) // the same for every record (canBulk)
+	omitted := readBackFields(m, items[0], conflict) // the same for every record (canBulk)
 	for start := 0; start < len(items); start += chunk {
 		part := items[start:min(start+chunk, len(items))]
 		flat, rowsBuf = flat[:0], rowsBuf[:0]

@@ -307,6 +307,12 @@ if orm.IsForeignKeyViolation(err) { ... }
 After an upsert the record holds the id of the row it inserted or updated, also when the
 update changed no value. A row skipped by `OnConflictDoNothing` keeps a zero id.
 
+The update list names columns. An update that changes a row also moves its `updated_at`,
+even when the list doesn't name it (as with `Update(ctx, &u, "Name")`), and never writes
+`created_at`. Afterwards kiln reads the row back into the record, so the record shows the
+row as it is, with its original `created_at` and the old values of columns the update left
+alone. That's one extra query per upsert.
+
 The columns you name are the conflict target. MySQL's `ON DUPLICATE KEY UPDATE` takes no
 target and fires on a duplicate of any unique key, so kiln only updates a row whose
 named columns match the record. A duplicate on another unique key changes nothing: on
