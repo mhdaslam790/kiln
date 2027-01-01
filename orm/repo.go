@@ -274,14 +274,22 @@ func (r *Repo[T]) UpdateAny(ctx context.Context, where q.Filter, muts ...q.Mutat
 }
 
 // DeleteAny deletes all matching records; soft-delete models are marked
-// deleted instead. Returns the number of affected rows. As for UpdateAny,
-// where may be nil only on a scoped repository.
+// deleted instead, also on an unscoped repository (rows already deleted
+// keep their first deletion time). Returns the number of affected rows. As
+// for UpdateAny, where may be nil only on a scoped repository. To delete
+// rows of a soft-delete model for good, use db.DeleteAny(ctx, r.Query(...)).
 func (r *Repo[T]) DeleteAny(ctx context.Context, where q.Filter) (int64, error) {
 	if where == nil && len(r.scopes) == 0 {
 		return 0, errNoFilter("DeleteAny")
 	}
 	qq := r.query([]q.Querier{where})
-	if r.m.DeletedAt != nil && !qq.IsUnscoped {
+	if r.m.DeletedAt != nil {
+		// Unscoped only widens what a read sees: a bulk delete stays soft.
+		// Before, an unscoped repository (one made to list deleted rows)
+		// deleted them for good.
+		if qq.IsUnscoped {
+			qq.WhereCond = q.And(q.Null(qq.Table+"."+r.m.DeletedAt.Column), qq.WhereCond)
+		}
 		return r.db.updateAny(ctx, ActionDelete, qq, []q.Mutation{q.Set(r.m.DeletedAt.Column, r.db.now())})
 	}
 	return r.db.DeleteAny(ctx, qq)

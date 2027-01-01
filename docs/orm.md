@@ -297,7 +297,8 @@ err = users.HardDelete(ctx, &u)            // real DELETE
 
 // Set-based writes
 n, err := users.UpdateAny(ctx, q.Lt("last_seen", cutoff), q.Set("active", false), q.Inc("logins", 1))
-n, err  = users.DeleteAny(ctx, q.Eq("spam", true))
+n, err  = users.DeleteAny(ctx, q.Eq("spam", true))         // soft on a soft-delete model
+n, err  = db.DeleteAny(ctx, users.Query(q.Eq("spam", true))) // real DELETE
 // A nil filter is an error, so a forgotten filter can't write the whole table.
 // Pass q.Expr("1=1") to mean every row; on a Scope'd repository, nil means the scope.
 
@@ -337,6 +338,12 @@ and every repository read (`Find`, `FindAll`, `Count`, `Exists`, `Paginate`, `It
 `Cursor`, aggregates, preloads, `users.Query()` in sub-queries) skips those rows unless
 you pass `q.Unscoped()`. Deleting a record that is already deleted changes nothing: it
 keeps the first deletion time and runs no hooks.
+
+`q.Unscoped()` lifts only the soft-delete filter. A tenant's filter and a `Scope(...)` stay,
+and it applies only to the query it's given to: an unscoped sub-query leaves the outer
+query scoped, and the other way round. It never turns a delete into a real one.
+`DeleteAny` on a soft-delete model marks rows deleted even on an unscoped repository. To
+remove rows for good, use `HardDelete`, or `db.DeleteAny(ctx, users.Query(...))` in bulk.
 
 Two places don't know your model, so they don't add the filter:
 
