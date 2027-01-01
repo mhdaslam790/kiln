@@ -536,6 +536,32 @@ func lockFilter(m *meta.Model, v reflect.Value, where q.Filter) (q.Filter, q.Mut
 	return q.And(where, q.Eq(m.Version.Column, cur)), q.Inc(m.Version.Column, 1)
 }
 
+// settled reads the result of a delete or restore of one record. It
+// reports whether the row changed, advancing a lock model's version when
+// it did. When no row changed, the record may already be in the wanted
+// state: gone (a hard delete, state nil), or a row matching state. For a
+// lock model that must be true at the record's version (locked is its key
+// and version filter), or the row was changed since it was read: ErrStale.
+func (db *DB) settled(ctx context.Context, m *meta.Model, v reflect.Value, res sql.Result, locked, state q.Filter) (bool, error) {
+	n, err := res.RowsAffected()
+	if err != nil || n > 0 {
+		if err == nil && m.Version != nil {
+			bumpVersion(v.FieldByIndex(m.Version.Index))
+		}
+		return err == nil, err
+	}
+	if m.Version == nil {
+		return false, nil
+	}
+	if state != nil {
+		k, err := db.count(ctx, q.Query{Table: m.Table, WhereCond: q.And(locked, state)})
+		if err != nil || k > 0 {
+			return false, err
+		}
+	}
+	return false, ErrStale
+}
+
 // checkLocked turns "no row matched" into ErrStale for a lock model and
 // otherwise advances the record's version to match the row.
 func checkLocked(m *meta.Model, v reflect.Value, res sql.Result) error {
@@ -1429,17 +1455,18 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 			soft = m.DeletedAt != nil && !hard
 			set  []q.Mutation
 		)
-		if soft {
-			set = []q.Mutation{q.Set(m.DeletedAt.Column, now)}
-			// Deleting again must keep the first deletion time.
-			where = q.And(where, q.Null(m.DeletedAt.Column))
-		}
 		if m.Version != nil {
 			var inc q.Mutation
 			where, inc = lockFilter(m, v, where)
 			if soft {
 				set = append(set, inc)
 			}
+		}
+		locked := where
+		if soft {
+			set = append([]q.Mutation{q.Set(m.DeletedAt.Column, now)}, set...)
+			// Deleting again must keep the first deletion time.
+			where = q.And(where, q.Null(m.DeletedAt.Column))
 		}
 		qq := q.Query{Table: m.Table, WhereCond: where}
 		if qq, set, err = db.beforeQuery(ctx, ActionDelete, m, qq, set); err != nil {
@@ -1458,15 +1485,16 @@ func (db *DB) deleteRec(ctx context.Context, rec any, hard bool) error {
 		if err != nil {
 			return err
 		}
-		if m.Version != nil {
-			if err := checkLocked(m, v, res); err != nil {
-				return err
-			}
+		var gone q.Filter // what an already deleted row matches
+		if soft {
+			gone = q.NotNull(m.DeletedAt.Column)
+		}
+		if changed, err := db.settled(ctx, m, v, res, locked, gone); err != nil || !changed {
+			// Already deleted (or, hard, already gone): nothing changed,
+			// so no hooks or audit.
+			return err
 		}
 		if soft {
-			if n, err := res.RowsAffected(); err == nil && n == 0 {
-				return nil // already deleted: nothing changed, so no hooks or audit
-			}
 			setTime(v.FieldByIndex(m.DeletedAt.Index), now)
 		}
 		if err := db.afterWrite(ctx, nil, ActionDelete, m, v); err != nil {

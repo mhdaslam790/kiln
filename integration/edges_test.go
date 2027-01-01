@@ -302,7 +302,9 @@ func TestEdges(t *testing.T) {
 			if err := tn.Delete(a, &n); err != nil {
 				return err
 			}
-			if err := tn.Restore(b, &n); err != nil && !errors.Is(err, orm.ErrNotFound) {
+			// Note has a lock version: like Update, Restore of a row the
+			// tenant can't see is ErrStale.
+			if err := tn.Restore(b, &n); err != nil && !errors.Is(err, orm.ErrStale) {
 				return fmt.Errorf("restore by other tenant: %w", err)
 			}
 			if _, err := tn.FindByID(a, n.ID); !errors.Is(err, orm.ErrNotFound) {

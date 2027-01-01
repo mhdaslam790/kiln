@@ -223,7 +223,10 @@ func (r *Repo[T]) Unlink(ctx context.Context, rec *T, assoc string, targets ...a
 // HardDelete permanently deletes rec.
 func (r *Repo[T]) HardDelete(ctx context.Context, rec *T) error { return r.db.HardDelete(ctx, rec) }
 
-// Restore clears deleted_at on a soft-deleted record.
+// Restore clears deleted_at on a soft-deleted record. Restoring a live
+// record changes nothing. On a model with a lock version, Restore checks
+// and bumps the version as Update does (ErrStale if the row changed since
+// it was read).
 func (r *Repo[T]) Restore(ctx context.Context, rec *T) error {
 	if r.m.DeletedAt == nil {
 		return nil
@@ -233,8 +236,15 @@ func (r *Repo[T]) Restore(ctx context.Context, rec *T) error {
 	if err != nil {
 		return err
 	}
-	qq := q.Query{Table: r.m.Table, WhereCond: where}
-	qq, set, err := r.db.beforeQuery(ctx, ActionUpdate, r.m, qq, []q.Mutation{q.Set(r.m.DeletedAt.Column, nil)})
+	set := []q.Mutation{q.Set(r.m.DeletedAt.Column, nil)}
+	if r.m.Version != nil {
+		var inc q.Mutation
+		where, inc = lockFilter(r.m, v, where)
+		set = append(set, inc)
+	}
+	locked := where
+	qq := q.Query{Table: r.m.Table, WhereCond: q.And(where, q.NotNull(r.m.DeletedAt.Column))}
+	qq, set, err = r.db.beforeQuery(ctx, ActionUpdate, r.m, qq, set)
 	if err != nil {
 		return err
 	}
@@ -243,7 +253,11 @@ func (r *Repo[T]) Restore(ctx context.Context, rec *T) error {
 		return err
 	}
 	defer r.db.touched(ctx, r.m.Table)
-	if _, err := r.db.execStmt(ctx, st, op{ActionUpdate, r.m.Table}); err != nil {
+	res, err := r.db.execStmt(ctx, st, op{ActionUpdate, r.m.Table})
+	if err != nil {
+		return err
+	}
+	if _, err := r.db.settled(ctx, r.m, v, res, locked, q.Null(r.m.DeletedAt.Column)); err != nil {
 		return err
 	}
 	v.FieldByIndex(r.m.DeletedAt.Index).SetZero()
