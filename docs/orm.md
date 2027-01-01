@@ -317,8 +317,12 @@ The columns you name are the conflict target. MySQL's `ON DUPLICATE KEY UPDATE` 
 target and fires on a duplicate of any unique key, so kiln only updates a row whose
 named columns match the record. A duplicate on another unique key changes nothing: on
 MySQL the record is skipped (zero id, no error), while PostgreSQL and SQLite return the
-unique violation. `OnConflictDoNothing` on MySQL skips a duplicate on any unique key. SQL
-Server has no upsert in kiln: use a `MERGE` with `db.Exec`.
+unique violation. `OnConflictDoNothing` on MySQL skips a duplicate on any unique key. On PostgreSQL and SQLite
+the target must be a primary key or unique index, or the insert fails. MySQL doesn't check
+it, so the record is simply inserted. An `InsertAll` whose records repeat a key applies
+them in order on every database: with an update the last record wins, with
+`OnConflictDoNothing` the first. SQL Server has no upsert in kiln: use a `MERGE` with
+`db.Exec`.
 
 ### Soft delete
 
