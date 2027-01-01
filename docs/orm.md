@@ -400,6 +400,12 @@ tags := orm.For[PostTag](db)
 pt, err := tags.FindByPK(ctx, postID, "go") // keys in field order
 ```
 
+`Update`, `Delete`, `Save`, upserts and the read-back of defaults and `readonly` columns
+match every key column. A record whose key parts are all zero is refused, as with a zero
+single key, but one part alone may be `0` or `""`. `FindByID` and `Cursor` need a single
+key. So does many-to-many, which says so unless you name the owner column with `ref`.
+Preloads to and from a model with a composite key work as usual.
+
 ### Cascade insert
 
 ```go

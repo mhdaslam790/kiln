@@ -315,11 +315,38 @@ func pkFilter(m *meta.Model, v reflect.Value) (q.Filter, error) {
 	if len(m.PKs) == 1 { // the common case: no slice, no AND
 		return q.Eq(m.PKs[0].Column, v.FieldByIndex(m.PKs[0].Index).Interface()), nil
 	}
+	if zeroKey(m, v) {
+		return nil, fmt.Errorf("orm: %s has a zero primary key", m.Type.Name())
+	}
 	fs := make([]q.Filter, len(m.PKs))
 	for i, f := range m.PKs {
 		fs[i] = q.Eq(f.Column, v.FieldByIndex(f.Index).Interface())
 	}
 	return q.And(fs...), nil
+}
+
+// zeroKey reports whether every part of v's primary key is zero: a record
+// never saved (a part alone may well be 0 or "").
+func zeroKey(m *meta.Model, v reflect.Value) bool {
+	for _, f := range m.PKs {
+		if !v.FieldByIndex(f.Index).IsZero() {
+			return false
+		}
+	}
+	return true
+}
+
+// pkKey returns v's primary key as a map key: the value itself for a
+// single key, the parts joined for a composite one.
+func pkKey(m *meta.Model, v reflect.Value) any {
+	if len(m.PKs) == 1 {
+		return v.FieldByIndex(m.PKs[0].Index).Interface()
+	}
+	var b strings.Builder
+	for _, f := range m.PKs {
+		fmt.Fprintf(&b, "%#v\x00", v.FieldByIndex(f.Index).Interface())
+	}
+	return b.String()
 }
 
 func isPK(m *meta.Model, f *meta.Field) bool {
@@ -804,28 +831,37 @@ func readBackFields(m *meta.Model, v reflect.Value, c *q.OnConflict) []*meta.Fie
 // which the database filled (DEFAULT 'active'): without it the struct
 // keeps "" while the row holds 'active', and the next Update writes the
 // "" back. One query per call, by primary key, on the connection of the
-// insert (its transaction, or the primary). Records without a key
-// afterwards (skipped by ON CONFLICT DO NOTHING) and composite keys are
-// left as they are.
+// insert (its transaction, or the primary), matching every key column.
+// Records whose key is zero afterwards (skipped by ON CONFLICT DO NOTHING)
+// and models without a primary key are left as they are.
 func (db *DB) readDefaults(ctx context.Context, m *meta.Model, items []reflect.Value, fields []*meta.Field) error {
-	if m.PK == nil {
+	if len(m.PKs) == 0 {
 		return nil
 	}
-	pks := make([]any, 0, len(items))
+	keys := m.PKs
+	pks := make([]any, 0, len(items)*len(keys))
 	byPK := make(map[any]reflect.Value, len(items))
 	for _, v := range items {
-		if pk := v.FieldByIndex(m.PK.Index); !pk.IsZero() {
-			pks = append(pks, pk.Interface())
-			byPK[pk.Interface()] = v
+		if zeroKey(m, v) {
+			continue // skipped by ON CONFLICT DO NOTHING
 		}
+		for _, f := range keys {
+			pks = append(pks, v.FieldByIndex(f.Index).Interface())
+		}
+		byPK[pkKey(m, v)] = v
 	}
-	if len(pks) == 0 {
+	if len(byPK) == 0 {
 		return nil
 	}
 	d := db.dialect
 	var b strings.Builder
 	b.WriteString("SELECT ")
-	b.WriteString(d.QuoteName(m.PK.Column))
+	for i, f := range keys {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(d.QuoteName(f.Column))
+	}
 	for _, f := range fields {
 		b.WriteString(", ")
 		b.WriteString(d.QuoteName(f.Column))
@@ -833,10 +869,28 @@ func (db *DB) readDefaults(ctx context.Context, m *meta.Model, items []reflect.V
 	b.WriteString(" FROM ")
 	b.WriteString(d.Quote(m.Table))
 	b.WriteString(" WHERE ")
-	b.WriteString(d.QuoteName(m.PK.Column))
-	b.WriteString(" IN (")
-	b.WriteString(strings.Repeat("?, ", len(pks)-1))
-	b.WriteString("?)")
+	if len(keys) == 1 {
+		b.WriteString(d.QuoteName(keys[0].Column))
+		b.WriteString(" IN (")
+		b.WriteString(strings.Repeat("?, ", len(pks)-1))
+		b.WriteString("?)")
+	} else {
+		// (a = ? AND b = ?) OR ...: row values in IN are not on SQL Server.
+		for r := range len(byPK) {
+			if r > 0 {
+				b.WriteString(" OR ")
+			}
+			b.WriteString("(")
+			for i, f := range keys {
+				if i > 0 {
+					b.WriteString(" AND ")
+				}
+				b.WriteString(d.QuoteName(f.Column))
+				b.WriteString(" = ?")
+			}
+			b.WriteString(")")
+		}
+	}
 	st, err := d.Raw(b.String(), pks)
 	if err != nil {
 		return err
@@ -853,7 +907,7 @@ func (db *DB) readDefaults(ctx context.Context, m *meta.Model, items []reflect.V
 	}
 	for i := 0; i < read.Len(); i++ {
 		row := read.Index(i)
-		if v, ok := byPK[row.FieldByIndex(m.PK.Index).Interface()]; ok {
+		if v, ok := byPK[pkKey(m, row)]; ok {
 			for _, f := range fields {
 				v.FieldByIndex(f.Index).Set(row.FieldByIndex(f.Index))
 			}

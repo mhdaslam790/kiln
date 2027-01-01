@@ -128,7 +128,7 @@ type badDef struct {
 
 func (badDef) TableName() string { return "defs_t" }
 
-// pairDef has a composite key: its defaults are not read back.
+// pairDef has a composite key: its defaults are read back too.
 type pairDef struct {
 	A      int64  `db:"a,primary"`
 	B      int64  `db:"b,primary"`
@@ -139,7 +139,7 @@ func (pairDef) TableName() string { return "defs_pair" }
 
 // Reading the defaults back is part of the insert: when it fails (the
 // query, or a default that does not fit the field), Insert and InsertAll
-// say so. A composite key is not read back.
+// say so. A composite key is read back by all its columns.
 func TestOmitEmptyDefaultsErrors(t *testing.T) {
 	f := &failNth{}
 	forEachWith(t, func(t *testing.T) []orm.Option {
@@ -176,7 +176,7 @@ func TestOmitEmptyDefaultsErrors(t *testing.T) {
 		must(t, orm.For[pairDef](db).Insert(ctx, &p))
 		got, err := orm.For[pairDef](db).Find(ctx, q.Eq("a", 1), q.Eq("b", 2))
 		must(t, err)
-		if p.Status != "" || got.Status != "active" {
+		if p.Status != "active" || got.Status != "active" {
 			t.Fatalf("composite key: struct %+v, row %+v", p, got)
 		}
 	})
