@@ -901,6 +901,32 @@ func (db *DB) InsertAll(ctx context.Context, recs any, opts ...InsertOption) err
 	return db.Transaction(ctx, run)
 }
 
+// repeatsTarget reports whether two records have the same values in the
+// conflict columns (only those that are fields of m can be compared).
+func repeatsTarget(m *meta.Model, items []reflect.Value, cols []string) bool {
+	var fields []*meta.Field
+	for _, c := range cols {
+		if f := m.Field(c); f != nil {
+			fields = append(fields, f)
+		}
+	}
+	if len(fields) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(items))
+	for _, v := range items {
+		var key strings.Builder
+		for _, f := range fields {
+			fmt.Fprintf(&key, "%#v\x00", v.FieldByIndex(f.Index).Interface())
+		}
+		if seen[key.String()] {
+			return true
+		}
+		seen[key.String()] = true
+	}
+	return false
+}
+
 // fitsOneStatement reports whether n records of m certainly go out as one
 // INSERT (it counts every field, more than the columns actually written).
 func (db *DB) fitsOneStatement(m *meta.Model, n int) bool {
@@ -926,6 +952,11 @@ func (db *DB) canBulk(m *meta.Model, items []reflect.Value, o insertOpts) bool {
 	}
 	if o.conflict != nil && m.PK != nil && m.PK.Auto {
 		return false // skipped rows would break the mapping of new ids to rows
+	}
+	if c := o.conflict; c != nil && !c.DoNothing && repeatsTarget(m, items, c.Columns) {
+		// PostgreSQL refuses to update one row twice in a statement;
+		// one at a time, the last record wins, as on SQLite and MySQL.
+		return false
 	}
 	if m.PK != nil && m.PK.Auto {
 		zero := items[0].FieldByIndex(m.PK.Index).IsZero()
