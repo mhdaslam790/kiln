@@ -345,6 +345,14 @@ query scoped, and the other way round. It never turns a delete into a real one.
 `DeleteAny` on a soft-delete model marks rows deleted even on an unscoped repository. To
 remove rows for good, use `HardDelete`, or `db.DeleteAny(ctx, users.Query(...))` in bulk.
 
+A soft-deleted row still holds its unique keys. Under a plain unique index (`email`), a new
+user with a deleted user's email is a unique violation (`orm.IsUniqueViolation`), and an
+upsert on that key brings the deleted row back. To let live rows reuse a key, index only
+live rows: `s.CreateUniqueIndex("users", "users_email_live", []string{"email"},
+schema.PartialWhere("deleted_at IS NULL"))` on PostgreSQL, SQLite and SQL Server. MySQL has
+no partial indexes. Upserts match that index, and restoring a row whose key is now taken
+is a unique violation.
+
 Two places don't know your model, so they don't add the filter:
 
 - `db.Count(ctx, "users", ...)` takes a table name. Use `orm.For[User](db).Count` instead.

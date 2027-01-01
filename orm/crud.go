@@ -640,6 +640,19 @@ func (db *DB) conflictFor(o insertOpts, m *meta.Model, cols []string) (*q.OnConf
 		// As Update(ctx, &u, "Name") does: updating a row moves updated_at.
 		c.Update = append(c.Update, u.Column)
 	}
+	if sd := m.DeletedAt; sd != nil && len(c.Columns) > 0 {
+		// The live row is the one that conflicts: with a partial unique
+		// index on live rows (WHERE deleted_at IS NULL), the target must
+		// say so, or PostgreSQL and SQLite find no index to match.
+		c.TargetNull = sd.Column
+		// A soft-deleted row that holds the key (under a full unique
+		// index) is brought back by the update, as writing every column
+		// does: an upsert leaves a live row, not a hidden one.
+		if !o.updateAll && len(c.Update) > 0 && slices.Contains(cols, sd.Column) &&
+			!slices.ContainsFunc(c.Update, func(n string) bool { return m.Field(n) == sd }) {
+			c.Update = append(c.Update, sd.Column)
+		}
+	}
 	if !c.DoNothing && len(c.Update) > 0 && len(db.upsertPlugins) > 0 {
 		c.Guard = append([]string(nil), c.Guard...)
 		for _, p := range db.upsertPlugins {
