@@ -144,6 +144,13 @@ func Of(t reflect.Type) (*Model, error) {
 		m.PK = m.PKs[0]
 		m.PKQualified = m.Table + "." + m.PK.Column
 	}
+	for _, f := range m.Fields {
+		if f.Auto && !f.Primary {
+			// auto means auto-increment key; elsewhere it did nothing, and
+			// the field's zero was written over the column's default.
+			return nil, fmt.Errorf("orm: %s.%s: auto applies to the primary key; tag a column the database fills readonly, or omitempty to use its default when zero", t.Name(), f.Name)
+		}
+	}
 	if m.PK != nil && !m.PK.Auto && isInteger(m.PK.Type) && !m.PK.NoAuto {
 		m.PK.Auto = true
 	}

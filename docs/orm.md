@@ -34,9 +34,15 @@ type Post struct {
 | Table name | snake_case plural of the type (`BlogPost` → `blog_posts`), or a `TableName() string` method; it may name a schema (`"billing.invoices"`) |
 | Column name | snake_case of the field (`AvatarURL` → `avatar_url`), or `db:"name"` |
 | Primary key | the `ID` field, or fields tagged `primary`. Several `primary` fields make a composite key. |
-| `db` tag options | `primary`, `auto` / `noauto` (auto-increment), `json`, `readonly`, `omitempty`; `db:"-"` skips the field |
+| `db` tag options | `primary`, `auto` / `noauto` (auto-increment key; `auto` on another field is an error), `json`, `readonly`, `omitempty`; `db:"-"` skips the field |
 | Associations | detected from struct/slice fields; override the keys with `ref:"owner_col" fk:"target_col"` |
 | Embedding | embedded structs are flattened, so a shared `Base{ID, CreatedAt, UpdatedAt}` works, also unexported (`base`). A field of the outer struct hides an embedded one with the same column, as in Go; two at the same depth are an error. Embed by value: `*Base` is refused with an error |
+
+**Read-only columns**: tag a column the database fills (a default, a trigger, a generated
+column) `readonly`. kiln never writes it, not even from an upsert's update list, and reads it
+back after `Insert`, `InsertAll` and `Update`, so the struct shows the database's value.
+That's one extra query per write, only for models with `readonly` fields. An `Update` or
+update list that names only `readonly` fields is an error.
 
 **Zero values and database defaults**: an insert writes every field, zero values
 included. A `0`, `false` or `""` you set is stored as such, even over a column default.
