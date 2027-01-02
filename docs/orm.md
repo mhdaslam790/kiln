@@ -337,7 +337,9 @@ A model with a `DeletedAt *time.Time` field is soft-deleted: `Delete` sets `dele
 and every repository read (`Find`, `FindAll`, `Count`, `Exists`, `Paginate`, `Iter`,
 `Cursor`, aggregates, preloads, `users.Query()` in sub-queries) skips those rows unless
 you pass `q.Unscoped()`. Deleting a record that is already deleted changes nothing: it
-keeps the first deletion time and runs no hooks.
+keeps the first deletion time and runs no hooks. The same goes for `HardDelete` of a row
+that is already gone and `Restore` of a live record: no error, no hooks, no audit entry.
+`HardDelete` after a soft delete removes the row.
 
 `q.Unscoped()` lifts only the soft-delete filter. A tenant's filter and a `Scope(...)` stay,
 and it applies only to the query it's given to: an unscoped sub-query leaves the outer
@@ -391,8 +393,10 @@ if errors.Is(err, orm.ErrStale) {
 }
 ```
 
-- `Insert` starts the version at 1; each successful `Update` and `Delete` (soft or hard) bumps
-  it in the database and in your struct, so the next save works without a reload.
+- `Insert` starts the version at 1; each successful `Update`, `Delete` (soft or hard) and
+  `Restore` bumps it in the database and in your struct, so the next save works without a
+  reload. Deleting or restoring a record that is already in that state, at its version, is
+  not a conflict: nothing changes. A copy read before the row changed gets `ErrStale`.
 - Partial updates (`Update(ctx, &doc, "Body")`) are checked too. The version itself is never
   written from the struct: it only ever increases by one.
 - On `ErrStale` nothing was written, and the fields kiln manages (`updated_at`, the version)
