@@ -98,12 +98,13 @@ func TestSplitStatementsReportErrors(t *testing.T) {
 			t.Fatal("Unlink with a record that has no key: no error")
 		}
 
-		// A child whose key wasn't read (q.Select) belongs to no owner.
+		// A q.Select that leaves out the children's key still reads it,
+		// so each child finds its owner.
 		must(t, orm.For[Post](db).Insert(ctx, &Post{UserID: us[0].ID, Title: "t"}))
 		owners := []plUser{{ID: us[0].ID}}
 		must(t, db.Preload(ctx, owners, "Posts", q.Select("id", "title")))
-		if len(owners[0].Posts) != 0 {
-			t.Fatalf("child without its key: %d posts", len(owners[0].Posts))
+		if len(owners[0].Posts) != 1 {
+			t.Fatalf("child without its key in q.Select: %d posts", len(owners[0].Posts))
 		}
 	})
 }

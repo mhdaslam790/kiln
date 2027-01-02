@@ -449,6 +449,12 @@ users.PreloadAll(ctx, list, "Posts.Comments")                       // nested: o
 db.Preload(ctx, &u, "Posts", q.Eq("published", true), q.Sort("-id")) // filtered
 ```
 
+Filters, joins, `q.Select` and `q.Sort` apply to the last level of the path. A `q.Select`
+always reads the column that matches children to their parents, even if you leave it out.
+`q.Sort` orders each parent's children. `q.Limit` and `q.Offset` count across the whole
+level, not per parent: `q.Limit(3)` loads three posts in all. To get "the latest N per user",
+query each user or use a window function in `db.Select`.
+
 Paths passed to one `Preload` or `PreloadAll` call that share a prefix load it once:
 `users.PreloadAll(ctx, list, "Posts.Comments", "Posts.User")` reads the posts once and
 loads both comments and users onto them. Each `db.Preload` call loads its one path afresh,
