@@ -309,24 +309,16 @@ func (r *Repo[T]) DeleteAny(ctx context.Context, where q.Filter) (int64, error) 
 	return r.db.DeleteAny(ctx, qq)
 }
 
-// Preload loads associations on one record. Paths may be nested ("Posts.Comments").
+// Preload loads associations on one record. Paths may be nested
+// ("Posts.Comments"); paths sharing a prefix ("Posts.Comments",
+// "Posts.User") load it once.
 func (r *Repo[T]) Preload(ctx context.Context, rec *T, paths ...string) error {
-	for _, p := range paths {
-		if err := r.db.Preload(ctx, rec, p); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.db.preloadPaths(ctx, rec, paths, nil)
 }
 
 // PreloadAll loads associations on many records in one query per level.
 func (r *Repo[T]) PreloadAll(ctx context.Context, recs []T, paths ...string) error {
-	for _, p := range paths {
-		if err := r.db.Preload(ctx, recs, p); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.db.preloadPaths(ctx, recs, paths, nil)
 }
 
 func pkMissing(m *meta.Model) error {

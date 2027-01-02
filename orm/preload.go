@@ -16,7 +16,20 @@ import (
 //
 // Paths may be nested with dots: "Posts.Comments". Extra queriers (filters,
 // sorting) apply to the last level only. Soft-deleted children are skipped.
+//
+// Each call loads its path afresh: a second Preload of "Posts.User" after
+// one of "Posts.Comments" replaces the posts, comments and all. Pass every
+// path to one Repo.Preload or Repo.PreloadAll call instead, which loads a
+// shared prefix once.
 func (db *DB) Preload(ctx context.Context, recs any, path string, qs ...q.Querier) error {
+	return db.preloadPaths(ctx, recs, []string{path}, qs)
+}
+
+// preloadPaths loads paths on recs. Paths sharing a prefix share its
+// query: "Posts.Comments" and "Posts.User" read the posts once, and both
+// branches are loaded onto them. Loading each path on its own would
+// replace the posts the first one filled in.
+func (db *DB) preloadPaths(ctx context.Context, recs any, paths []string, qs []q.Querier) error {
 	var owners []reflect.Value
 	var m *meta.Model
 	rv := reflect.ValueOf(recs)
@@ -36,11 +49,48 @@ func (db *DB) Preload(ctx context.Context, recs any, path string, qs ...q.Querie
 	if len(owners) == 0 {
 		return nil
 	}
-	return db.preload(ctx, owners, m, strings.Split(path, "."), qs)
+	for _, n := range pathTree(paths) {
+		if err := db.preload(ctx, owners, m, n, qs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model, path []string, qs []q.Querier) error {
-	a, err := m.Assoc(path[0])
+// preloadNode is one association of a preload, with the associations to
+// load on its records in turn.
+type preloadNode struct {
+	name string
+	next []*preloadNode
+}
+
+// pathTree merges dotted paths into a tree, keeping their order:
+// "Posts.Comments", "Profile", "Posts.User" -> Posts{Comments, User},
+// Profile. A path that is a prefix of another ("Posts") adds nothing.
+func pathTree(paths []string) []*preloadNode {
+	var roots []*preloadNode
+	for _, p := range paths {
+		level := &roots
+		for _, name := range strings.Split(p, ".") {
+			var n *preloadNode
+			for _, c := range *level {
+				if c.name == name {
+					n = c
+					break
+				}
+			}
+			if n == nil {
+				n = &preloadNode{name: name}
+				*level = append(*level, n)
+			}
+			level = &n.next
+		}
+	}
+	return roots
+}
+
+func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model, node *preloadNode, qs []q.Querier) error {
+	a, err := m.Assoc(node.name)
 	if err != nil {
 		return err
 	}
@@ -70,7 +120,7 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 	byKey := map[any][]reflect.Value{}
 	if len(keys) > 0 {
 		var levelQs []q.Querier
-		if len(path) == 1 {
+		if len(node.next) == 0 {
 			levelQs = qs
 		}
 		groups, err := db.preloadGroups(ctx, a, tm, keys, levelQs)
@@ -92,13 +142,15 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 			}
 			ends[i] = children.Len()
 		}
-		if len(path) > 1 && children.Len() > 0 {
+		if len(node.next) > 0 && children.Len() > 0 {
 			cs := make([]reflect.Value, children.Len())
 			for i := range cs {
 				cs[i] = children.Index(i)
 			}
-			if err := db.preload(ctx, cs, tm, path[1:], qs); err != nil {
-				return err
+			for _, n := range node.next {
+				if err := db.preload(ctx, cs, tm, n, qs); err != nil {
+					return err
+				}
 			}
 		}
 		from := 0
