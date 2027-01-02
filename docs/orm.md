@@ -449,6 +449,11 @@ users.PreloadAll(ctx, list, "Posts.Comments")                       // nested: o
 db.Preload(ctx, &u, "Posts", q.Eq("published", true), q.Sort("-id")) // filtered
 ```
 
+Paths passed to one `Preload` or `PreloadAll` call that share a prefix load it once:
+`users.PreloadAll(ctx, list, "Posts.Comments", "Posts.User")` reads the posts once and
+loads both comments and users onto them. Each `db.Preload` call loads its one path afresh,
+so a second call on the same records replaces what the first loaded under that path.
+
 Each level is one `IN (...)` query on the parents' keys. When there are more keys than one
 statement can carry (about 2,000 on SQL Server, 65,000 on PostgreSQL and MySQL, 900 on
 SQLite), the level is split into several queries, and each record's children keep the
