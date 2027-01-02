@@ -134,6 +134,7 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 		for i, g := range groups {
 			if len(g.targets) > 0 {
 				qq := scoped(tm, append([]q.Querier{q.In(tm.Table+"."+a.TargetCol, g.targets...)}, levelQs...))
+				qq.Fields = withColumn(qq.Fields, tm.Table, a.TargetCol)
 				part, err := db.selectModels(ctx, tm, qq)
 				if err != nil {
 					return err
@@ -217,6 +218,23 @@ func (db *DB) preload(ctx context.Context, owners []reflect.Value, m *meta.Model
 		}
 	}
 	return nil
+}
+
+// withColumn adds table.col to a select list that doesn't read it. A
+// preload's q.Select must still read the column that matches children to
+// their owners; without it every child was dropped. An empty list (every
+// column) and "*" already read it.
+func withColumn(fields []string, table, col string) []string {
+	if len(fields) == 0 {
+		return fields
+	}
+	for _, f := range fields {
+		switch f {
+		case "*", table + ".*", col, table + "." + col:
+			return fields
+		}
+	}
+	return append(append([]string(nil), fields...), table+"."+col)
 }
 
 // preloadGroup is one query of a preload: the target keys it reads and,
